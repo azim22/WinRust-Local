@@ -15,7 +15,7 @@ pub use stale::{
     running_exe_snapshot, stale_components,
 };
 pub use updates::{
-    RELEASE_BASE, RELEASES_FIT_CPU, check_latest_unelevated, friendly_update_error,
+    LOCAL_FORK, RELEASE_BASE, RELEASES_FIT_CPU, check_latest_unelevated, friendly_update_error,
     is_fullscreen_or_busy, is_up_to_date, no_release_for_cpu, parse_apply_uri, parse_manifest_version, parse_ver, up_to_date,
 };
 

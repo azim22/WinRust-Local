@@ -22,6 +22,8 @@ pub enum Mod {
 }
 
 pub fn dir() -> Option<PathBuf> {
+    // Do not load even previously downloaded command or script mods in the local baseline.
+    if crate::install::LOCAL_FORK { return None; }
     std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join(r"WinRust\mods"))
 }
 
@@ -104,6 +106,7 @@ pub fn safe_file(f: &str) -> bool {
 
 /// A text file over HTTPS with the curl.exe that ships with Windows 10 1803+ (no window, 15 s at most).
 pub fn fetch(url: &str) -> Option<String> {
+    if crate::install::LOCAL_FORK { return None; }
     use std::os::windows::process::CommandExt;
     let curl = PathBuf::from(std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into())).join(r"System32\curl.exe");
     // -g: no {a,b} / [1-9] globbing; no redirects: both would reach hosts a mod did not declare
@@ -114,6 +117,7 @@ pub fn fetch(url: &str) -> Option<String> {
 /// Raw bytes of a file over HTTPS (curl, 120 s at most). None on failure. Follows redirects, which every file of a GitHub
 /// release starts with, and only to HTTPS: the caller compares the bytes with a pinned SHA-256.
 pub fn fetch_bytes(url: &str) -> Option<Vec<u8>> {
+    if crate::install::LOCAL_FORK { return None; }
     use std::os::windows::process::CommandExt;
     let curl = std::path::PathBuf::from(std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into())).join(r"System32\curl.exe");
     let o = std::process::Command::new(curl).args(["-fsSLg", "--max-redirs", "5", "--max-time", "120", "--proto", "=https", url]).creation_flags(0x0800_0000).output().ok()?;
@@ -200,6 +204,7 @@ pub fn install_in(dir: &std::path::Path, file: &str, text: &str) -> Result<Vec<M
 
 /// Saves a downloaded mod into `%APPDATA%\WinRust\mods`.
 pub fn install(file: &str, text: &str) -> Result<Vec<Mod>, String> {
+    if crate::install::LOCAL_FORK { return Err("WinRust Local: mods are disabled".into()); }
     let d = dir().ok_or("no APPDATA")?;
     install_in(&d, file, text)
 }
@@ -319,5 +324,20 @@ mod tests {
         assert_eq!(combo("win+space"), Some((8, 0x20)));
         assert_eq!(combo("Win+A+B"), None);
         assert_eq!(combo("Q"), None);
+    }
+}
+
+#[cfg(test)]
+mod local_fork_policy_tests {
+    use super::*;
+    #[test]
+    fn local_fork_blocks_existing_mods_and_network_catalogs() {
+        assert!(dir().is_none());
+        assert!(load().is_empty());
+        assert!(fetch("https://example.invalid/").is_none());
+        assert!(fetch_bytes("https://example.invalid/").is_none());
+        assert!(catalog().is_none());
+        assert!(store_apps_catalog().is_none());
+        assert!(install("probe.txt", "startup Probe = never-run.exe").is_err());
     }
 }

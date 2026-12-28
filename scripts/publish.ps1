@@ -4,6 +4,7 @@
 #   publish.ps1 -Auto           used by the Claude Stop hook: silent when there is nothing to do
 # Refuses (and unstages) when the change contains binaries, logs, big files or something that looks like a secret.
 param([string]$Message, [switch]$Auto)
+throw 'Upstream publishing is disabled in WinRust Local. Use the reviewed local signing workflow.'
 $ErrorActionPreference = 'Continue' # git writes CRLF warnings to stderr; exit codes are checked by hand
 Set-Location (Split-Path $PSScriptRoot)
 

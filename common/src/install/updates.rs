@@ -3,10 +3,12 @@ use super::write_update_state;
 use crate::{t, tf};
 
 /// Official signed releases base URL.
-pub const RELEASE_BASE: &str = "https://github.com/HuhDept/WinRust/releases";
+pub const RELEASE_BASE: &str = "https://github.com/azim22/WinRust-Local/releases";
 
 /// Releases carry x64 exes only. A build for another CPU must not take them: the updater would replace its native programs
 /// with emulated ones. Such a build is updated by building a newer one and running it.
+/// This fork intentionally refuses remote community mods and uses its own signed release channel.
+pub const LOCAL_FORK: bool = true;
 pub const RELEASES_FIT_CPU: bool = super::releases_fit_arch(std::env::consts::ARCH);
 
 /// What the update checks answer when `RELEASES_FIT_CPU` is false.

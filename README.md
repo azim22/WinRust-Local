@@ -1,3 +1,13 @@
+# WinRust Local
+
+**Independent experimental fork** of [HuhDept/WinRust](https://github.com/HuhDept/WinRust), based on upstream v0.9.0. Our version sequence starts at v0.9.100. This fork uses only its own signed update channel, and disables community mods and app-store downloads.
+
+[Local build, release and review policy](docs/LOCAL-FORK.md) | [Our releases](https://github.com/azim22/WinRust-Local/releases) | [Our build workflow](https://github.com/azim22/WinRust-Local/actions)
+
+The following original README is retained for attribution and documentation. Its original release links, benchmarks, and store instructions describe upstream, not this fork. Do not use upstream binaries as local-fork updates.
+
+---
+
 <p align="center"><img src="assets/logo.svg" alt="WinRust" width="120"></p>
 
 <h1 align="center">WinRust</h1>

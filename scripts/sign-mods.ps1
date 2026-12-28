@@ -3,6 +3,7 @@
 # (%USERPROFILE%\.winrust\update-signing.key, tools/winrust-sign). WinRust shows "Checked by a moderator" only for a mod
 # whose downloaded bytes match the signed hash. A file changed later loses the mark until it is checked and signed again.
 param([Parameter(Mandatory)][string[]]$Files)
+throw 'Upstream publishing is disabled in WinRust Local. Use the reviewed local signing workflow.'
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $mods = Join-Path $root 'mods'

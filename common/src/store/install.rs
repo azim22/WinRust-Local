@@ -135,6 +135,7 @@ pub fn extract_zip(data: &[u8], dir: &std::path::Path) -> Result<(), String> {
 /// Install an approved project per user: fetch manifest, check pin + deny list, download, verify sha256,
 /// extract into install_dir, write winrust.toml. Returns the install dir.
 pub fn install_project(entry: &IndexEntry) -> Result<std::path::PathBuf, String> {
+    if crate::install::LOCAL_FORK { return Err("WinRust Local: community app store is disabled".into()); }
     if entry.repo.trim().is_empty() {
         return Err("missing repo".into());
     }

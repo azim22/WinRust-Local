@@ -1,0 +1,58 @@
+name: WinRust Local x64 build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: 1.95.0-x86_64-pc-windows-msvc
+    steps:
+      - name: Checkout reviewed source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustc -Vv
+          cargo -V
+      - name: Verify fork trust policy
+        run: python -X utf8 scripts/check-local-policy.py
+      - name: Test local mod policy
+        run: cargo test --locked -p winrust-common local_fork
+      - name: Build signed-channel installer and components (unsigned binary)
+        shell: powershell
+        run: .\scripts\build-all.ps1
+      - name: Verify update manifest and engine
+        shell: pwsh
+        run: cargo test --locked --test update-manifest --test update_engine
+      - name: Record unsigned artifact and provenance
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path out | Out-Null
+          Copy-Item target/release/plugin-launcher.exe out/WinRust.exe
+          $info = @{
+            commit = (git rev-parse HEAD).Trim()
+            version = ("v" + ((Get-Content Cargo.toml | Select-String '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value))
+            sha256 = (Get-FileHash out/WinRust.exe -Algorithm SHA256).Hash.ToLower()
+            rustc = (rustc -V)
+            cargo = (cargo -V)
+            cargo_lock = (Get-FileHash Cargo.lock -Algorithm SHA256).Hash.ToLower()
+          }
+          $info | ConvertTo-Json | Set-Content out/build-info.json -Encoding utf8
+          $info | ConvertTo-Json
+      - name: Upload artifact for human review, not a release
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: WinRust-Local-x64
+          path: out/
+          retention-days: 7
+          if-no-files-found: error

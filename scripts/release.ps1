@@ -5,6 +5,7 @@
 # private key in %USERPROFILE%\.winrust\update-signing.key (tools/winrust-sign). Without that key the release stops.
 # Finally it points bucket/winrust.json (Scoop) at the new release.
 param([Parameter(Mandatory)][string]$Version, [string]$Notes)
+throw 'Upstream publishing is disabled in WinRust Local. Use the reviewed local signing workflow.'
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 Set-Location $root
