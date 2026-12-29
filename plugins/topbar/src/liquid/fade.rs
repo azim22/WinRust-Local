@@ -17,6 +17,8 @@ pub(super) struct Key {
     pub(super) clarity: u8,
     pub(super) light: bool,
     pub(super) gpu: bool,
+    /// Nonzero only for the true translucent dock: background opacity, not capture.
+    pub(super) native_alpha: u8,
 }
 
 /// What a surface remembers between frames.
@@ -203,7 +205,7 @@ pub(super) unsafe fn fade_frame_with(hwnd: HWND, frame: &mut [u32], w: i32, h: i
             return (false, false, false);
         }
         let had = e.fade.is_some();
-        if !animate {
+        if !animate || e.key.native_alpha != 0 {
             e.was.clear();
             e.fade = None;
             e.last.clear();

@@ -13,7 +13,7 @@ thread_local! {
 fn frame_key(cr: RECT, alpha: u8) -> u64 {
     let p = pal();
     let s = style();
-    super::surface::key_of((cr.right, cr.bottom, vert(), at_top(), i18n::style::side() == i18n::style::Side::Left, s.light(), format!("{s:?}"), [p.bg, p.text, p.line, p.accent, p.hover], SCALE.get().to_bits(), crate::opt(Opt::FlatBar) != 0, alpha))
+    super::surface::key_of((cr.right, cr.bottom, vert(), at_top(), i18n::style::side() == i18n::style::Side::Left, s.light(), format!("{s:?}"), [p.bg, p.text, p.line, p.accent, p.hover], SCALE.get().to_bits(), crate::opt(Opt::FlatBar) != 0, alpha, i18n::style::glass_cfg()))
 }
 
 pub(super) unsafe fn note_frame(cr: RECT, alpha: u8) {
@@ -55,8 +55,8 @@ pub(super) unsafe fn repaint(hwnd: HWND, wdc: HDC, dc: HDC, bits: *mut u32, cr: 
     }
     let strip = RECT { left, right, ..cr };
     let draw = || {
-        let _frame = glass.then(|| liquid::frame(dc, bits, w, h));
-        let _pm = winrust_common::dwrite::premultiplied_scope(!glass && alpha < 255);
+        let _frame = glass.then(|| liquid::dock_frame(dc, bits, w, h));
+        let _pm = winrust_common::dwrite::premultiplied_scope(liquid::dock_live() || !glass && alpha < 255);
         SetBkMode(dc, TRANSPARENT as i32);
         let old = SelectObject(dc, bar_fonts()[0]);
         widgets::paint(dc, x, inset, h - inset);

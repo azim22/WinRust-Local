@@ -117,13 +117,14 @@ unsafe fn glass_bar(hwnd: HWND, content: impl FnOnce(HDC, RECT, [HFONT; 4])) {
     };
     if !dc.is_null() && !bits.is_null() {
         std::slice::from_raw_parts_mut(bits, (w * h) as usize).fill(0);
-        let _frame = liquid::frame(dc, bits, w, h);
+        let _frame = liquid::dock_frame(dc, bits, w, h);
         liquid::home(super::dock_anim::home_pos(hwnd));
         liquid::base(hwnd, bits, w, h, mac::radius(h), liquid::Mat::Bar, true);
         liquid::home(None);
         SetBkMode(dc, TRANSPARENT as i32);
         let fonts = bar_fonts();
         let of = SelectObject(dc, fonts[0]);
+        let _pm = winrust_common::dwrite::premultiplied_scope(liquid::dock_live());
         content(dc, cr, fonts);
         liquid::present(hwnd, dc, bits, w, h);
         SelectObject(dc, of);
@@ -278,6 +279,7 @@ pub(super) unsafe fn refresh(hwnd: HWND) {
 /// Once a second, as `mac::tick` for the main dock: the glass is made anew when what lies under it moved.
 pub(crate) unsafe fn tick() {
     let fg = GetForegroundWindow();
+    if liquid::dock_live() { return; } // background moves in DWM without a repaint
     let every = i18n::style::glass_cfg().look as u32;
     let age = AGE.get().wrapping_add(1);
     AGE.set(age);

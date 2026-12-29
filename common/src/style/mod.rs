@@ -262,6 +262,10 @@ mod tests {
         assert_eq!((old.recent, old.links, old.store), (6, START_LINKS_DEFAULT, false));
         let mine = GlassCfg { recent: 8, links: 0b101, store: true, ..GLASS_DEFAULT };
         assert_eq!(parse_glass(&glass_text(&mine)), mine);
+        assert!(old.live_dock);
+        let legacy = parse_glass("live_dock=0\n");
+        assert!(!legacy.live_dock);
+        assert_eq!(parse_glass(&glass_text(&legacy)), legacy);
         // a bit past the table is dropped, the list switched off stays off
         assert_eq!(parse_glass("links=4294967295\n").links, (1 << START_LINKS.len()) - 1);
         assert_eq!(parse_glass("links=0\nrecent=99\n").links, 0);

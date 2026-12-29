@@ -29,7 +29,7 @@ pub(super) static SERIAL: AtomicU64 = AtomicU64::new(1);
 pub(crate) fn refresh(hwnd: HWND) {
     CACHE.with_borrow_mut(|c| {
         if let Some(e) = c.get_mut(&(hwnd as isize)) {
-            e.stale = true;
+            if e.key.native_alpha == 0 { e.stale = true; }
         }
     });
 }

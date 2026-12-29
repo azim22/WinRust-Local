@@ -81,7 +81,7 @@ pub(crate) unsafe fn tick(hwnd: HWND) {
     let age = AGE.get() + 1;
     AGE.set(age);
     let every = i18n::style::glass_cfg().look as u32;
-    if over && every > 0 && age.is_multiple_of(every) && HOT.get() == NONE && !fly::any_open() {
+    if !liquid::dock_live() && over && every > 0 && age.is_multiple_of(every) && HOT.get() == NONE && !fly::any_open() {
         liquid::refresh(hwnd);
         InvalidateRect(hwnd, null(), 0);
     }
@@ -97,7 +97,7 @@ pub(crate) unsafe fn tick(hwnd: HWND) {
         return; // away, not moved off the window: bar_step has the glass look again when the dock comes back
     }
     let (was, was_at) = UNDER.replace((over, at));
-    if over != was || (over && at != was_at) {
+    if !liquid::dock_live() && (over != was || (over && at != was_at)) {
         liquid::refresh(hwnd);
         InvalidateRect(hwnd, null(), 0);
     }

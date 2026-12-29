@@ -16,6 +16,10 @@ pub(crate) unsafe fn base(hwnd: HWND, bits: *mut u32, w: i32, h: i32, radius: i3
     let frame = std::slice::from_raw_parts_mut(bits, (w * h) as usize);
     let cfg = winrust_common::style::glass_cfg();
     let light = winrust_common::style::mac_light();
+    if mat == Mat::Bar && cfg.liquid && cfg.live_dock {
+        super::live::base(hwnd, frame, w, h, radius, cfg.tint, light, live);
+        return; // no desktop capture, no GPU readback and no background timer
+    }
     let gpu = cfg.liquid && mat != Mat::Label;
     if gpu { warm(); } else if !cfg.liquid { super::gpu::stop_worker(); }
     let id = hwnd as isize;
@@ -62,7 +66,7 @@ pub(crate) unsafe fn base(hwnd: HWND, bits: *mut u32, w: i32, h: i32, radius: i3
     CACHE.with_borrow_mut(|c| {
         let e = c.entry(id).or_default();
         e.live = live;
-        let key = Key { serial: if use_gpu { e.serial } else { 0 }, x: scene.left, y: scene.top, w, h, radius, mat: mat as u8, tint: cfg.tint, clarity: cfg.clarity, light, gpu: use_gpu };
+        let key = Key { serial: if use_gpu { e.serial } else { 0 }, x: scene.left, y: scene.top, w, h, radius, mat: mat as u8, tint: cfg.tint, clarity: cfg.clarity, light, gpu: use_gpu, native_alpha: 0 };
         if e.key != key || e.baked.len() != frame.len() {
             let t0 = std::time::Instant::now();
             let (sw, sh) = (w + 2 * m, h + 2 * m);
@@ -218,9 +222,7 @@ pub(crate) unsafe fn finish(hwnd: HWND, bits: *mut u32, w: i32, h: i32) {
                 let cut = &e.baked[y * w as usize..(y + 1) * w as usize];
                 row[..a as usize].copy_from_slice(&cut[..a as usize]);
                 row[b as usize..].copy_from_slice(&cut[b as usize..]);
-                for p in &mut row[a as usize..b as usize] {
-                    *p |= 0xFF00_0000;
-                }
+                super::live::finish_span(&mut row[a as usize..b as usize], e.key.native_alpha != 0);
             }
         } else {
             frame.iter_mut().for_each(|p| *p |= 0xFF00_0000);

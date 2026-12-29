@@ -176,7 +176,7 @@ pub(crate) unsafe fn update_at(key: isize, m: [i32; 4], p: f32, active: bool) {
     }
     let mut hs = std::collections::hash_map::DefaultHasher::new();
     (apps.iter().map(|(i, f)| (*i as isize, *f)).collect::<Vec<_>>(), &words, SCALE.get().to_bits(), p_.accent, p_.text).hash(&mut hs);
-    (g.liquid, g.tint, g.clarity, g.round, winrust_common::style::mac_light()).hash(&mut hs);
+    (g.liquid, g.live_dock, g.tint, g.clarity, g.round, winrust_common::style::mac_light()).hash(&mut hs);
     let still = hs.finish();
     if !second::hides().clock {
         time.hash(&mut hs); // a dock without a clock leaves a notch without the time
@@ -185,7 +185,7 @@ pub(crate) unsafe fn update_at(key: isize, m: [i32; 4], p: f32, active: bool) {
     let sig = hs.finish() | 1;
     // the glass looks behind itself again when more than the time changed, and now and then while it rests (not on its
     // way: the dock is still in the picture then)
-    let (fresh, look) = st(key, |s| (s.sig != sig, s.sig != 0 && looks_again(s.still != still, v >= 1.0 && p <= 0.0, t.saturating_sub(s.look), look_ms())));
+    let (fresh, look) = st(key, |s| (s.sig != sig, !liquid::dock_live() && s.sig != 0 && looks_again(s.still != still, v >= 1.0 && p <= 0.0, t.saturating_sub(s.look), look_ms())));
     let glass = st(key, |s| std::mem::take(&mut s.glass));
     if fresh || look || glass {
         if look {

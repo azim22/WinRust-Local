@@ -42,6 +42,7 @@ pub(crate) enum Mat {
 mod capture;
 mod fade;
 mod gpu;
+mod live;
 mod strip;
 mod surface;
 mod tilt_fill;
@@ -61,8 +62,9 @@ pub(crate) fn enabled() -> bool {
     needs_gpu(crate::style().glass(), winrust_common::style::glass_cfg().liquid)
 }
 
+pub(crate) use live::{dock_live, scale_alpha};
 pub(crate) use capture::{aside, forget, home, note, refresh};
 pub(crate) use gpu::{ready, stop, sync_gpu, warm};
 pub(crate) use strip::repaint_strip;
 pub(crate) use surface::{base, finish, present};
-pub(crate) use tilt_fill::{Span, adopt, fill, frame, release, tilt};
+pub(crate) use tilt_fill::{Span, adopt, dock_frame, fill, frame, release, tilt};

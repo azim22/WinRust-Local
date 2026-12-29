@@ -69,6 +69,15 @@ impl Glass {
                         });
                         if cfg.liquid {
                             ui.separator();
+                            SettingsRow::new(t!("Живая прозрачность дока", "Live dock transparency", ar: "شفافية مباشرة", zh: "实时透明", es: "Transparencia en vivo", tw: "即時透明", uk: "Жива прозорість", ja: "ライブ透過", pt: "Transparência ao vivo", fr: "Transparence en direct", de: "Live-Transparenz", tr: "Canlı saydamlık")).icon(Icon::Layers, Color::GREEN).show(ui, |ui| {
+                                ui.add(Toggle::new(&mut cfg.live_dock));
+                            });
+                            if cfg.live_dock {
+                                ui.caption(t!("Фон дока рисует Windows без снимков экрана. Степень прозрачности — Оттенок; преломление не применяется.", "Windows composites the dock without screen copies. Tint controls opacity; no simulated refraction."));
+                            }
+                        }
+                        if cfg.liquid && !cfg.live_dock {
+                            ui.separator();
                             SettingsRow::new(t!("Обновление", "Refresh", zh: "刷新频率", es: "Actualizar", tw: "更新頻率", uk: "Оновлення", ar: "التحديث")).icon(Icon::Layers, Color::GREEN).show(ui, |ui| {
                                 const EVERY: [u8; 5] = [0, 1, 2, 5, 10];
                                 let was = EVERY.iter().rposition(|&s| s <= cfg.look).unwrap_or(0);

@@ -224,7 +224,7 @@ pub(super) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         // any leftover Safely Remove icon once the last removable device is confirmed gone.
         0x0219 if wp == 0x8004 || wp == 0x8003 => { SetTimer(hwnd, EJECT_TIMER, 2000, None); }
         // the wallpaper changed: the glass shows the new one (a moment later, once it is on screen)
-        WM_SETTINGCHANGE if wp == 0x14 && mac_dock() => {
+        WM_SETTINGCHANGE if wp == 0x14 && mac_dock() && !liquid::dock_live() => {
             SetTimer(hwnd, 43, 700, None);
         }
         WM_SETTINGCHANGE if wp == SPI_SETWORKAREA as usize => {

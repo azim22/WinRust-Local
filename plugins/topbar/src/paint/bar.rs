@@ -25,7 +25,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
     if style().glass() && !bits.is_null() {
         std::slice::from_raw_parts_mut(bits, (cr.right * h) as usize).fill(0);
     }
-    let _frame = style().glass().then(|| liquid::frame(dc, bits, cr.right, h));
+    let _frame = style().glass().then(|| liquid::dock_frame(dc, bits, cr.right, h));
     if style().glass() {
         let _b = liquid::Span::new("  bar-base");
         // the glass is made for where the bar stands, also while it slides in or out
@@ -37,7 +37,7 @@ pub(crate) unsafe fn paint(hwnd: HWND) {
         BitBlt(dc, 0, 0, cr.right, h, bg_layer(wdc, cr), 0, 0, SRCCOPY);
         if per_pixel { BG_SNAP.with(|s| background(bits, cr.right, h, &mut s.borrow_mut())); }
     }
-    let _pm = winrust_common::dwrite::premultiplied_scope(!style().glass() && alpha < 255);
+    let _pm = winrust_common::dwrite::premultiplied_scope(liquid::dock_live() || !style().glass() && alpha < 255);
     SetBkMode(dc, TRANSPARENT as i32);
     let [f_txt, f_small, f_glyph, f_bold] = bar_fonts();
     let of = SelectObject(dc, f_txt);

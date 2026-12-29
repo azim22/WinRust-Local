@@ -153,38 +153,50 @@ impl Drop for Span {
 // the pixels: solid rows as runs, the four corners by distance to the arc.
 
 thread_local! {
-    static FRAME: std::cell::Cell<(isize, *mut u32, i32, i32)> = const { std::cell::Cell::new((0, null_mut(), 0, 0)) };
+    static FRAME: std::cell::Cell<(isize, *mut u32, i32, i32, bool)> = const { std::cell::Cell::new((0, null_mut(), 0, 0, false)) };
 }
 
 /// While it lives, fills on `dc` go straight into `bits` (`w` x `h` BGRA pixels, the DIB selected into `dc`).
 pub(crate) struct Frame;
 
 pub(crate) fn frame(dc: HDC, bits: *mut u32, w: i32, h: i32) -> Frame {
-    FRAME.set((dc as isize, bits, w, h));
+    FRAME.set((dc as isize, bits, w, h, false));
+    Frame
+}
+
+/// Same drawing context, but translucent dock highlights retain their source-over alpha.
+pub(crate) fn dock_frame(dc: HDC, bits: *mut u32, w: i32, h: i32) -> Frame {
+    FRAME.set((dc as isize, bits, w, h, dock_live()));
     Frame
 }
 
 impl Drop for Frame {
     fn drop(&mut self) {
-        FRAME.set((0, null_mut(), 0, 0));
+        FRAME.set((0, null_mut(), 0, 0, false));
     }
 }
 
 #[inline]
-fn blend(p: &mut u32, src: [f32; 3], a: f32) {
+fn blend(p: &mut u32, src: [f32; 3], a: f32, native: bool) {
     if a >= 0.996 {
         *p = 0xFF00_0000 | (src[2] as u32) << 16 | (src[1] as u32) << 8 | src[0] as u32;
     } else if a > 0.003 {
-        let d = *p;
-        let m = |dc: u32, sc: f32| (dc as f32 + (sc - dc as f32) * a) as u32;
-        *p = 0xFF00_0000 | m(d >> 16 & 255, src[2]) << 16 | m(d >> 8 & 255, src[1]) << 8 | m(d & 255, src[0]);
+        if native {
+            // An opaque primitive drawn by GDI may have left alpha zero.
+            let d = if *p >> 24 == 0 { *p | 0xFF00_0000 } else { *p };
+            *p = super::live::source_over(d, [src[2] as u8, src[1] as u8, src[0] as u8], a);
+        } else {
+            let d = *p;
+            let m = |dc: u32, sc: f32| (dc as f32 + (sc - dc as f32) * a) as u32;
+            *p = 0xFF00_0000 | m(d >> 16 & 255, src[2]) << 16 | m(d >> 8 & 255, src[1]) << 8 | m(d & 255, src[0]);
+        }
     }
 }
 
 /// Fills a rounded rectangle (corner radius `radius`) with COLORREF `c` at opacity `a`, if `dc` draws on a frame of
 /// glass. Returns false when it does not: the caller then fills with GDI+.
 pub(crate) unsafe fn fill(dc: HDC, x: f32, y: f32, w: f32, h: f32, radius: f32, c: u32, a: f32) -> bool {
-    let (fdc, bits, fw, fh) = FRAME.get();
+    let (fdc, bits, fw, fh, native) = FRAME.get();
     if fdc != dc as isize || bits.is_null() {
         return false;
     }
@@ -210,7 +222,7 @@ pub(crate) unsafe fn fill(dc: HDC, x: f32, y: f32, w: f32, h: f32, radius: f32, 
             if cv >= 0.996 {
                 row[xa as usize..xb as usize].fill(0xFF00_0000 | (src[2] as u32) << 16 | (src[1] as u32) << 8 | src[0] as u32);
             } else {
-                row[xa as usize..xb as usize].iter_mut().for_each(|p| blend(p, src, cv));
+                row[xa as usize..xb as usize].iter_mut().for_each(|p| blend(p, src, cv, native));
             }
             continue;
         }
@@ -219,19 +231,19 @@ pub(crate) unsafe fn fill(dc: HDC, x: f32, y: f32, w: f32, h: f32, radius: f32, 
         for xx in xa..la {
             let dx = x0 + r - (xx as f32 + 0.5);
             let cov = if dx <= 0.0 { 1.0 } else { (0.5 - ((dx * dx + dy * dy).sqrt() - r)).clamp(0.0, 1.0) };
-            blend(&mut row[xx as usize], src, cov * a);
+            blend(&mut row[xx as usize], src, cov * a, native);
         }
         if la < rb {
             if a >= 0.996 {
                 row[la as usize..rb as usize].fill(0xFF00_0000 | (src[2] as u32) << 16 | (src[1] as u32) << 8 | src[0] as u32);
             } else {
-                row[la as usize..rb as usize].iter_mut().for_each(|p| blend(p, src, a));
+                row[la as usize..rb as usize].iter_mut().for_each(|p| blend(p, src, a, native));
             }
         }
         for xx in rb.max(la)..xb {
             let dx = xx as f32 + 0.5 - (x1 - r);
             let cov = if dx <= 0.0 { 1.0 } else { (0.5 - ((dx * dx + dy * dy).sqrt() - r)).clamp(0.0, 1.0) };
-            blend(&mut row[xx as usize], src, cov * a);
+            blend(&mut row[xx as usize], src, cov * a, native);
         }
     }
     true

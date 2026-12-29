@@ -89,6 +89,12 @@ jobs:
           if ($LASTEXITCODE) { $failed += 'topbar workarea' }
           cargo test --locked --release -p topbar fit::tests
           if ($LASTEXITCODE) { $failed += 'topbar density fit' }
+          cargo test --locked --release -p topbar liquid::live::tests
+          if ($LASTEXITCODE) { $failed += 'live dock composition' }
+          cargo test --locked --release -p topbar liquid::liquid_tests
+          if ($LASTEXITCODE) { $failed += 'legacy glass regression' }
+          cargo test --locked --release -p winrust-common style::tests
+          if ($LASTEXITCODE) { $failed += 'glass configuration regression' }
           cargo test --locked --release -p rust-explorer
           if ($LASTEXITCODE) { $failed += 'rust-explorer' }
           cargo test --locked --release -p rtaskmgr-win32

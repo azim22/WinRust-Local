@@ -30,6 +30,21 @@ pub(crate) unsafe fn nc_calc(h: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT {
     0
 }
 
+pub(crate) unsafe fn hit_test(h: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let hit = DefWindowProcW(h, WM_NCHITTEST, wp, lp);
+    if hit != HTCLIENT as isize { return hit; }
+    let mut pt = POINT { x: (lp & 0xffff) as i16 as i32, y: ((lp >> 16) & 0xffff) as i16 as i32 };
+    let chrome = ST.with(|s| s.try_borrow().map_or(ptr::null_mut(), |s| s.tab));
+    if !chrome.is_null() {
+        ScreenToClient(chrome, &mut pt);
+        let mut r: RECT = std::mem::zeroed();
+        GetClientRect(chrome, &mut r);
+        let n = ST.with(|s| s.try_borrow().map_or(1, |s| s.tabs.len()));
+        if drag_region(&layout(r.right, n), pt.x, pt.y) { return HTCAPTION as isize; }
+    }
+    hit
+}
+
 pub(crate) fn controls(cw: i32) -> [RECT; 3] {
     let w = sc(46).min((cw.max(0))/3);
     [0, 1, 2].map(|i| rc(cw - (3-i)*w, 0, cw - (2-i)*w, sc(40)))

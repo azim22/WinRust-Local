@@ -30,7 +30,7 @@ pub(crate) unsafe fn repaint_strip(hwnd: HWND, bits: *mut u32, w: i32, strip: RE
             let mut t = m.get_mut(&id);
             for r in rows() {
                 let px = &mut frame[r.clone()];
-                px.iter_mut().for_each(|p| *p |= 0xFF00_0000);
+                super::live::finish_span(px, e.key.native_alpha != 0);
                 e.last[r.clone()].copy_from_slice(px);
                 if let Some(t) = &mut t && t.frame.len() == len {
                     t.frame[r].copy_from_slice(px);

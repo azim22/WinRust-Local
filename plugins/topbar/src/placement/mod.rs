@@ -93,7 +93,7 @@ pub(crate) unsafe fn mac_glass(hwnd: HWND) {
         let square: i32 = 1;
         DwmSetWindowAttribute(hwnd, 33, &square as *const i32 as _, 4);
         liquid::adopt(hwnd);
-        if liquid::enabled() {
+        if liquid::enabled() && !liquid::dock_live() {
             liquid::warm();
         } else {
             liquid::sync_gpu();
