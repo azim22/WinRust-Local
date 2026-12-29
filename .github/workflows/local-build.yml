@@ -56,3 +56,40 @@ jobs:
           path: out/
           retention-days: 7
           if-no-files-found: error
+      - name: Package standalone QA components (never a release)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path qa-components | Out-Null
+          $names = @('rust-explorer.exe', 'rs.exe', 'rs-launcher.exe', 'Task manager.exe', 'topbar.exe', 'oxid-settings.exe', 'photoview.exe', 'wiztree.exe', 'rust-settings.exe')
+          $files = foreach ($name in $names) {
+            $src = Join-Path payload $name
+            if (!(Test-Path -LiteralPath $src -PathType Leaf)) { throw "Missing component: $name" }
+            $dest = Join-Path qa-components $name
+            Copy-Item -LiteralPath $src -Destination $dest
+            @{ name = $name; sha256 = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLower(); size = (Get-Item -LiteralPath $dest).Length }
+          }
+          $info = @{ commit=(git rev-parse HEAD).Trim(); version=(Get-Content out/build-info.json -Raw | ConvertFrom-Json).version; files=@($files) }
+          $info | ConvertTo-Json -Depth 5 | Set-Content qa-components/provenance.json -Encoding utf8
+          $info | ConvertTo-Json -Depth 5
+      - name: Upload standalone components for isolated testing
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: WinRust-Local-QA-components
+          path: qa-components/
+          retention-days: 7
+          if-no-files-found: error
+      - name: Regression tests for standalone components
+        shell: pwsh
+        run: |
+          $failed = @()
+          cargo test --locked --release -p topbar window_click_tests
+          if ($LASTEXITCODE) { $failed += 'topbar window click' }
+          cargo test --locked --release -p topbar workarea::tests
+          if ($LASTEXITCODE) { $failed += 'topbar workarea' }
+          cargo test --locked --release -p rust-explorer
+          if ($LASTEXITCODE) { $failed += 'rust-explorer' }
+          cargo test --locked --release -p rtaskmgr-win32
+          if ($LASTEXITCODE) { $failed += 'rtaskmgr-win32' }
+          cargo test --locked --release --manifest-path plugins/rust-search/Cargo.toml
+          if ($LASTEXITCODE) { $failed += 'rust-search' }
+          if ($failed.Count) { throw ("Failed regression groups: " + ($failed -join ", ")) }

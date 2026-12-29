@@ -172,13 +172,46 @@ pub(crate) unsafe fn click(h: i32, left: bool, mid: bool) {
                     let fg = GetForegroundWindow();
                     // the button's cached list can miss a window the app made or swapped while in front (#2211):
                     // when it does, ask whether the foreground window is still the button's app by identity
-                    let active = wins.contains(&fg) || (!fg.is_null() && same_app_window(fg, w));
+                    let fg_is_desktop = !fg.is_null()
+                        && (fg == GetShellWindow() || crate::fullscreen::desktop_class(fg));
+                    let active = button_active_target(!fg.is_null(), fg_is_desktop, wins.contains(&fg),
+                        || same_app_window(fg, w));
                     toggle_window(w, fg, active && IsIconic(fg) == 0);
                 }
                 _ => {}
             }
         }
         _ => {}
+    }
+}
+
+/// Never infer that the shell desktop is an active file-manager window. It can share
+/// the process and AppUserModelID with a folder window. Preserve the lazy identity check
+/// and cached membership behavior for ordinary windows.
+fn button_active_target(
+    has_foreground: bool, desktop: bool, cached_member: bool, same_app: impl FnOnce() -> bool,
+) -> bool {
+    has_foreground && !desktop && (cached_member || same_app())
+}
+
+#[cfg(test)]
+mod window_click_tests {
+    use super::button_active_target;
+    #[test]
+    fn desktop_and_null_do_not_infer_membership() {
+        assert!(!button_active_target(true, true, true, || panic!("desktop identity queried")));
+        assert!(!button_active_target(true, true, false, || panic!("desktop identity queried")));
+        assert!(!button_active_target(false, false, true, || panic!("null identity queried")));
+        assert!(!button_active_target(false, false, false, || panic!("null identity queried")));
+    }
+    #[test]
+    fn cached_member_does_not_need_identity_lookup() {
+        assert!(button_active_target(true, false, true, || panic!("cached identity queried")));
+    }
+    #[test]
+    fn uncached_ordinary_window_uses_app_identity() {
+        assert!(button_active_target(true, false, false, || true));
+        assert!(!button_active_target(true, false, false, || false));
     }
 }
 
