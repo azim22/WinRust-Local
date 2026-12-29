@@ -86,6 +86,8 @@ jobs:
           if ($LASTEXITCODE) { $failed += 'topbar window click' }
           cargo test --locked --release -p topbar workarea::tests
           if ($LASTEXITCODE) { $failed += 'topbar workarea' }
+          cargo test --locked --release -p topbar fit::tests
+          if ($LASTEXITCODE) { $failed += 'topbar density fit' }
           cargo test --locked --release -p rust-explorer
           if ($LASTEXITCODE) { $failed += 'rust-explorer' }
           cargo test --locked --release -p rtaskmgr-win32

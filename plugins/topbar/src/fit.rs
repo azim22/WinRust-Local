@@ -40,6 +40,18 @@ pub(crate) const fn compact_reserve(labels: bool, icon_slot: i32, pitch: i32) ->
     }
 }
 
+/// Use the normal spacing whenever it allows all minimum-width buttons to fit.
+/// Under crowding reclaim only the needed gaps before overlapping the tray.
+/// Zero spacing cannot solve a row whose minimum-width buttons alone exceed its room.
+pub(crate) const fn fit_gap(n: i32, room: i32, gap: i32, min_w: i32) -> i32 {
+    let gap = if gap > 0 { gap } else { 0 };
+    if n <= 1 { return gap; }
+    let remaining = room as i64 - n as i64 * min_w as i64;
+    if remaining <= 0 { return 0; }
+    let available = remaining / (n - 1) as i64;
+    if available < gap as i64 { available as i32 } else { gap }
+}
+
 /// Width of one compact (icon-only) button in a row of `n` that has `room` to live in: the pitch while the row
 /// fits, otherwise squeezed to fit and never below `min_w`. A content-fit bar is capped by the screen, so it
 /// squeezes too instead of painting its last buttons under the tray icons (#1915).
@@ -108,6 +120,34 @@ pub(crate) const fn dock_cell(apps_n: i32, room: i32, cell: i32, min_cell: i32) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gap_is_unchanged_until_minimum_targets_would_overlap() {
+        assert_eq!(fit_gap(12, 240, 4, 16), 4);
+        assert_eq!(fit_gap(24, 400, 4, 16), 0);
+        assert_eq!(fit_gap(24, 430, 4, 16), 2);
+        assert_eq!(fit_gap(24, 383, 4, 16), 0); // impossible at the target floor
+        assert_eq!(fit_gap(1, 1, 4, 16), 4);
+    }
+
+    #[test]
+    fn reclaimable_crowding_stays_inside_the_room_across_dpi_scales() {
+        // Sizes at 100%, 125%, 150%, 200%; 16px logical minimum target.
+        for (floor, gap, pitch) in [(16, 4, 40), (20, 5, 50), (24, 6, 60), (32, 8, 80)] {
+            for n in 2..=64 {
+                for free in 0..=3 * n * gap {
+                    let room = n * floor + free;
+                    let g = fit_gap(n, room, gap, floor);
+                    let width = compact_slot(n, room, g, pitch, floor);
+                    assert!(g >= 0 && g <= gap && width >= floor);
+                    assert!(n * width + (n - 1) * g <= room, "{n} {room} {width} {g}");
+                    if n * floor + (n - 1) * gap <= room {
+                        assert_eq!(g, gap);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_titled_side_bar_is_a_list_at_every_bar_size() {

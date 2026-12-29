@@ -50,6 +50,7 @@ pub(crate) fn layout_with_inset(w: i32, inset: i32) -> Layout {
         let right_edge = apps.0 - sc(8);
         let base_left = sc(GEAR_X.0) + if gear_on_bar() { sc(GEAR_X.1 + 6) } else { 0 };
         let avail = (right_edge - (base_left + if sl { icon_max + gap } else { 0 })).max(1);
+        let gap = fit::fit_gap(compact_n + labeled_n, avail, gap, icon_min);
         let (bw, lw) = compute_widths(avail, gap, compact_n, labeled_n, icon_min, icon_max, label_max, fit_mode());
         let (start_left_x, gear_x) = if sl {
             let sx = sc(GEAR_X.0);
@@ -92,6 +93,7 @@ pub(crate) fn layout_with_inset(w: i32, inset: i32) -> Layout {
     let room = (apps.0 - sc(8) - left_min).max(sc(16)); // from the left end of the row to the tray icons
     // A content-fit bar is capped by the screen, so it squeezes its row like every other bar once the row is wider
     // than the room left of the tray, instead of painting its last buttons under the tray icons (#1915).
+    let gap = fit::fit_gap(group_n, room, gap, sc(16));
     let bw = fit::compact_slot(group_n, room, gap, pitch, sc(16));
     let group_w = group_n * (bw + gap) - gap;
     // ...but never so far right that the windows' buttons run into the tray: then the whole row shifts left
