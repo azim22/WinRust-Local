@@ -8,6 +8,7 @@ permissions:
 
 jobs:
   build:
+    if: github.ref_name != 'qa/native-compositor-glass-20261230'
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -102,3 +103,42 @@ jobs:
           cargo test --locked --release --manifest-path plugins/rust-search/Cargo.toml
           if ($LASTEXITCODE) { $failed += 'rust-search' }
           if ($failed.Count) { throw ("Failed regression groups: " + ($failed -join ", ")) }
+
+  native-glass-probe:
+    if: github.ref_name == 'qa/native-compositor-glass-20261230'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout isolated QA source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Compile documented native compositor probe
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC toolchain missing' }
+          $vc = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+          $src = Resolve-Path 'scripts\qa\native-glass\NativeGlassProof.cpp'
+          New-Item -ItemType Directory -Path glass-probe -Force | Out-Null
+          $out = Join-Path (Resolve-Path glass-probe) 'NativeGlassProof.exe'
+          $line = "call ""$vc"" && cl /nologo /std:c++20 /EHsc /W4 /O2 /DUNICODE /D_UNICODE ""$src"" /Fe:""$out"" /link dwmapi.lib user32.lib gdi32.lib windowsapp.lib CoreMessaging.lib"
+          & cmd.exe /d /c $line
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $out)) { throw "Compile failed: $LASTEXITCODE" }
+          @{
+            commit = (git rev-parse HEAD).Trim()
+            name = 'NativeGlassProof.exe'
+            sha256 = (Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLower()
+            source_sha256 = (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash.ToLower()
+            size = (Get-Item -LiteralPath $out).Length
+            purpose = 'Isolated synthetic QA only; not installed'
+          } | ConvertTo-Json | Set-Content glass-probe/provenance.json -Encoding utf8
+          Get-Content glass-probe/provenance.json
+      - name: Upload QA proof, no release
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: NativeGlassProof
+          path: glass-probe/
+          retention-days: 7
+          if-no-files-found: error
