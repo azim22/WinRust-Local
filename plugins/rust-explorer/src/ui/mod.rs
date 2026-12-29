@@ -7,6 +7,7 @@ use std::{cell::{Cell, RefCell}, collections::HashMap, path::Path};
 use windows_sys::Win32::{Graphics::Gdi::*, System::SystemInformation::GetTickCount64};
 
 mod frame;
+pub(crate) mod caption;
 mod thumb_rename;
 mod list_draw;
 mod overlays;
@@ -97,6 +98,7 @@ pub(crate) const PLUS: i32 = 7;
 pub(crate) const MORE: i32 = 8; // the folder menu
 pub(crate) const NEW: i32 = 9; // the New button with its drop-down
 pub(crate) const SCOPE: i32 = 20; // search scope chip inside the address pill
+pub(crate) const TAB_MENU: i32 = 17; // hidden tabs in the compact caption
 pub(crate) const SIDE: i32 = 16; // the details pane on / off
 pub(crate) const CMD: i32 = 30; // + 0..7: cut, copy, paste, rename, delete (Windows 11 command buttons), PowerShell, PowerShell as administrator
 pub(crate) const CMD_GLYPHS: [&str; 7] = ["\u{E8C6}", "\u{E8C8}", "\u{E77F}", "\u{E8AC}", "\u{E74D}", "\u{E756}", "\u{E7EF}"];

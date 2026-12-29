@@ -5,7 +5,7 @@ use windows_sys::Win32::{UI::Input::KeyboardAndMouse::{GetFocus}};
 
 // ---------- layout and hit testing ----------
 
-pub(crate) struct Layout { pub(crate) tabs: Vec<RECT>, pub(crate) close: Vec<RECT>, pub(crate) plus: RECT, pub(crate) back: RECT, pub(crate) fwd: RECT, pub(crate) up: RECT, pub(crate) reload: RECT, pub(crate) new: RECT, pub(crate) pill: RECT, pub(crate) search: RECT, pub(crate) view: RECT, pub(crate) side: RECT, pub(crate) more: RECT, pub(crate) cmds: Vec<RECT> }
+pub(crate) struct Layout { pub(crate) tabs: Vec<RECT>, pub(crate) close: Vec<RECT>, pub(crate) plus: RECT, pub(crate) tab_menu: RECT, pub(crate) caption: [RECT; 3], pub(crate) back: RECT, pub(crate) fwd: RECT, pub(crate) up: RECT, pub(crate) reload: RECT, pub(crate) new: RECT, pub(crate) pill: RECT, pub(crate) search: RECT, pub(crate) view: RECT, pub(crate) side: RECT, pub(crate) more: RECT, pub(crate) cmds: Vec<RECT> }
 
 pub(crate) fn rc(l: i32, t: i32, r: i32, b: i32) -> RECT { RECT { left: l, top: t, right: r, bottom: b } }
 
@@ -40,14 +40,9 @@ pub(crate) fn chrome_height(cw: i32) -> i32 {
 }
 
 pub(crate) fn layout(cw: i32, n: usize) -> Layout {
-    let (ty0, ty1) = (sc(8), sc(36));
-    let tw = ((cw - sc(12) * 2 - sc(36)) / n.max(1) as i32 - sc(4)).clamp(sc(44), sc(220));
-    let tabs: Vec<RECT> = (0..n as i32).map(|i| { let l = sc(12) + i * (tw + sc(4)); rc(l, ty0, l + tw, ty1) }).collect();
-    // a tab too narrow for a name beside the cross has one only while it is the active one, as in browsers
     let active = ST.with(|s| s.try_borrow().map_or(0, |s| s.active));
-    let close = tabs.iter().enumerate().map(|(i, t)| if tw < sc(72) && i != active { rc(0, 0, 0, 0) } else { rc(t.right - sc(26), (t.top + t.bottom) / 2 - sc(10), t.right - sc(6), (t.top + t.bottom) / 2 + sc(10)) }).collect();
-    let px = tabs.last().map_or(sc(12), |t| t.right + sc(4));
-    let plus = rc(px, ty0 + sc(2), px + sc(26), ty1 - sc(2));
+    let caption = super::caption::controls(cw);
+    let (tabs, close, plus, tab_menu) = tab_row(caption[0].left, n, active);
     let (by0, by1, bs) = (sc(44), sc(80), sc(36));
     let gap = sc(4);
     let step = bs + gap;
@@ -99,7 +94,32 @@ pub(crate) fn layout(cw: i32, n: usize) -> Layout {
     } else {
         rc(cmds.last().map_or(start, |r| r.right + sc(8)), by0, search.left - sc(8), by1)
     };
-    Layout { tabs, close, plus, back, fwd, up, reload, new, pill, search, view, side, more, cmds }
+    Layout { tabs, close, plus, tab_menu, caption, back, fwd, up, reload, new, pill, search, view, side, more, cmds }
+}
+
+/// Leave a draggable gap before the three caption controls, and a tab-picker whenever all tabs cannot fit.
+fn tab_row(right: i32, n: usize, active: usize) -> (Vec<RECT>, Vec<RECT>, RECT, RECT) {
+    let (pad, gap, button, min, max) = (sc(12), sc(4), sc(26), sc(44), sc(220));
+    let (ty0, ty1) = (sc(8), sc(36));
+    let end = (right - sc(32)).max(pad);
+    let room = (end - pad).max(0);
+    let capacity = |buttons: i32| ((room - buttons * (button + gap)).max(0) / (min + gap)) as usize;
+    let menu_on = n > capacity(1);
+    let visible = n.min(capacity(1 + i32::from(menu_on)));
+    let first = if visible == 0 { 0 } else { active.saturating_sub(visible - 1).min(n - visible) };
+    let mut tabs = vec![rc(0,0,0,0); n];
+    let tw = if visible == 0 { min } else { ((room - (1+i32::from(menu_on))*(button+gap))/visible as i32-gap).clamp(min,max) };
+    let mut x = pad;
+    for t in tabs.iter_mut().skip(first).take(visible) {
+        *t = rc(x, ty0, x + tw, ty1); x += tw + gap;
+    }
+    let close = tabs.iter().enumerate().map(|(i,t)| {
+        if t.right <= t.left || (tw < sc(72) && i != active) { rc(0,0,0,0) }
+        else { rc(t.right-sc(26),(t.top+t.bottom)/2-sc(10),t.right-sc(6),(t.top+t.bottom)/2+sc(10)) }
+    }).collect();
+    let tab_menu = if menu_on && x + button <= end { let r=rc(x,ty0+sc(2),x+button,ty1-sc(2));x+=button+gap;r } else { rc(0,0,0,0) };
+    let plus = if x + button <= end { rc(x,ty0+sc(2),x+button,ty1-sc(2)) } else { rc(0,0,0,0) };
+    (tabs,close,plus,tab_menu)
 }
 
 pub(crate) fn inside(r: &RECT, x: i32, y: i32) -> bool { x >= r.left && x < r.right && y >= r.top && y < r.bottom }
@@ -114,7 +134,9 @@ pub unsafe fn tab_at(chrome: HWND, x: i32, y: i32) -> Option<usize> {
 
 /// The gap between the tabs (0..=len) nearest to client x: where a dragged tab lands.
 pub(crate) fn tab_gap(tabs: &[RECT], x: i32) -> usize {
-    tabs.iter().position(|t| x < (t.left + t.right) / 2).unwrap_or(tabs.len())
+    let visible = tabs.iter().enumerate().filter(|(_, t)| t.right > t.left);
+    visible.clone().find(|(_,t)| x < (t.left + t.right) / 2).map(|(i,_)| i)
+        .or_else(|| visible.last().map(|(i,_)| i+1)).unwrap_or(tabs.len())
 }
 
 /// The other explorer window under the screen point `sp` (None: empty desktop, another app, or this same window).
@@ -182,7 +204,7 @@ pub unsafe fn clear_remote_tab_drag(_h: HWND) {
 pub(crate) fn hit(l: &Layout, x: i32, y: i32) -> i32 {
     for (i, c) in l.close.iter().enumerate() { if inside(c, x, y) && l.tabs.len() > 1 { return CLOSE + i as i32; } }
     for (i, t) in l.tabs.iter().enumerate() { if inside(t, x, y) { return TAB + i as i32; } }
-    for (k, r) in [(BACK, &l.back), (FWD, &l.fwd), (UP, &l.up), (RELOAD, &l.reload), (NEW, &l.new), (SEARCH, &l.search), (VIEW, &l.view), (SIDE, &l.side), (MORE, &l.more), (PLUS, &l.plus)] {
+    for (k, r) in [(BACK, &l.back), (FWD, &l.fwd), (UP, &l.up), (RELOAD, &l.reload), (NEW, &l.new), (SEARCH, &l.search), (VIEW, &l.view), (SIDE, &l.side), (MORE, &l.more), (PLUS, &l.plus), (TAB_MENU, &l.tab_menu)] {
         if inside(r, x, y) { return k; }
     }
     for (i, r) in l.cmds.iter().enumerate() { if inside(r, x, y) { return CMD + i as i32; } }
@@ -235,4 +257,42 @@ pub fn place_edit(chrome: HWND) {
         MoveWindow(edit, p.left + sc(40), (p.top + p.bottom - eh) / 2, (p.right - p.left - sc(40) - right_pad).max(0), eh, 1);
         if GetFocus() != edit { ShowWindow(edit, SW_HIDE); } // the path parts are painted instead until the pill is clicked
     }
+}
+
+#[cfg(test)]
+#[test]
+fn compact_caption_tabs_never_cover_controls_or_drag_gap() {
+    for dpi in [96,120,144,192] {
+        set_dpi(dpi);
+        for width in [520,760,980,1920] {
+            for n in [1,3,10,35] {
+                for active in [0,n/2,n-1] {
+                    ST.with_borrow_mut(|st| st.active=active);
+                    let l=layout(sc(width),n);
+                    let right=l.caption[0].left-sc(32);
+                    let visible: Vec<_>=l.tabs.iter().enumerate().filter(|(_,t)|t.right>t.left).collect();
+                    assert!(visible.iter().any(|(i,_)|*i==active), "{dpi} {width} {n} {active}");
+                    assert!(visible.iter().all(|(_,t)|t.right<=right));
+                    assert!(visible.windows(2).all(|p|p[0].1.right<=p[1].1.left));
+                    assert!(l.plus.right<=right && l.tab_menu.right<=right);
+                    assert!(l.plus.right>l.plus.left);
+                    if visible.len()<n { assert!(l.tab_menu.right>l.tab_menu.left); }
+                    assert!(super::caption::drag_region(&l,l.caption[0].left-sc(12),sc(20)));
+                    assert!(!super::caption::drag_region(&l,l.caption[0].left+sc(2),sc(20)));
+                }
+            }
+        }
+    }
+    ST.with_borrow_mut(|st|st.active=0);
+    set_dpi(96);
+}
+
+#[cfg(test)]
+#[test]
+fn hidden_tabs_do_not_become_drop_targets_at_origin() {
+    let z=rc(0,0,0,0);
+    let v=[z,z,rc(12,8,56,36),rc(60,8,104,36),z,z];
+    assert_eq!(tab_gap(&v,0),2);
+    assert_eq!(tab_gap(&v,50),3);
+    assert_eq!(tab_gap(&v,115),4);
 }

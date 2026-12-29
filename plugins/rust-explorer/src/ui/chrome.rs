@@ -41,9 +41,18 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
         layout(r.right, ST.with(|c| c.try_borrow().map_or(1, |s| s.tabs.len())))
     };
     match m {
+        WM_CREATE => super::caption::create(h),
+        WM_NCHITTEST if super::caption::enabled(GetParent(h)) => {
+            let mut p = POINT { x, y };
+            ScreenToClient(h, &mut p);
+            if super::caption::drag_region(&layout_now(), p.x, p.y) { return HTTRANSPARENT as LRESULT; }
+            return DefWindowProcW(h, m, wp, lp);
+        }
+        WM_DRAWITEM if super::caption::draw(h,lp) => return 1,
+        WM_COMMAND if super::caption::command(h,wp) => return 0,
         WM_PAINT => paint_chrome(h),
         WM_ERASEBKGND => return 1,
-        WM_SIZE => { hide_tip(h); place_edit(h); InvalidateRect(h, ptr::null(), 0); } // the pill and the tabs re-flow: repaint it all
+        WM_SIZE => { hide_tip(h); place_edit(h); super::caption::place(h); InvalidateRect(h, ptr::null(), 0); } // the pill and the tabs re-flow: repaint it all
         WM_TIMER if wp == 4 => { InvalidateRect(h, ptr::null(), 0); }
         WM_TIMER if wp == TIP_TIMER => { KillTimer(h, TIP_TIMER); show_tip(h, HOT.get()); }
         WM_MOUSEMOVE => {
@@ -121,6 +130,16 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
                     SendMessageW(edit, EM_SETSEL, 0, -1);
                 }
                 InvalidateRect(h, ptr::null(), 0);
+                return 0;
+            }
+            if k == TAB_MENU {
+                if m == WM_LBUTTONDOWN {
+                    let menu = CreatePopupMenu();
+                    let (names,active) = ST.with_borrow(|s| (s.tabs.iter().map(|t| label(&t.dir)).collect::<Vec<_>>(),s.active));
+                    for (i,name) in names.iter().enumerate() { menu::item(menu, 1000+i, "\u{E8B7}", name, i==active); }
+                    let chosen=menu::track(GetParent(h), menu);
+                    if chosen>=1000 && ((chosen-1000) as usize)<names.len() { PostMessageW(GetParent(h),WM_UI,1,(chosen-1000) as isize); }
+                }
                 return 0;
             }
             PRESS.set((k, now()));

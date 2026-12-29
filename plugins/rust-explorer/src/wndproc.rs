@@ -51,6 +51,21 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
             return 0;
         }
         match m {
+            WM_NCCALCSIZE if !desk() => ui::caption::nc_calc(h, wp, lp),
+            WM_NCHITTEST if !desk() && ui::caption::enabled(h) => {
+                let hit = DefWindowProcW(h, m, wp, lp);
+                if hit != HTCLIENT as isize { return hit; }
+                let mut pt = POINT { x: (lp & 0xffff) as i16 as i32, y: ((lp >> 16) & 0xffff) as i16 as i32 };
+                let chrome = ST.with(|s| s.try_borrow().map_or(ptr::null_mut(), |s| s.tab));
+                if !chrome.is_null() {
+                    ScreenToClient(chrome, &mut pt);
+                    let mut r: RECT = std::mem::zeroed();
+                    GetClientRect(chrome, &mut r);
+                    let n = ST.with(|s| s.try_borrow().map_or(1, |s| s.tabs.len()));
+                    if ui::caption::drag_region(&ui::layout(r.right, n), pt.x, pt.y) { return HTCAPTION as isize; }
+                }
+                hit
+            }
             WM_CREATE => on_create(h),
             WM_DPICHANGED => {
                 let old = ui::sc(96) as isize;

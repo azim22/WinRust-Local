@@ -118,6 +118,7 @@ pub(crate) unsafe fn paint_chrome(hwnd: HWND) {
     // tabs
     let drag = TABDRAG.get().filter(|d| d.moved);
     for (i, t) in l.tabs.iter().enumerate() {
+        if t.right <= t.left { continue; }
         let on = i == active;
         let (th, ta) = (hv(TAB + i as i32, hot == TAB + i as i32 || hot == CLOSE + i as i32), hv(1000 + i as i32, on));
         let p = press_t(TAB + i as i32);
@@ -140,20 +141,14 @@ pub(crate) unsafe fn paint_chrome(hwnd: HWND) {
     // and a ghost of a locally dragged tab following the pointer
     let local = drag.filter(|d| !d.outside && l.tabs.len() > 1);
     if let Some(slot) = local.map(|d| d.slot).or(REMOTE_HOVER.get()) {
-        let n = l.tabs.len();
-        let gx = if slot == 0 {
-            l.tabs.first().map_or(sc(12), |t| t.left - sc(2))
-        } else if slot >= n {
-            l.tabs.last().map_or(sc(12), |t| t.right + sc(2))
-        } else {
-            l.tabs[slot].left - sc(2)
-        };
+        let gx = l.tabs.iter().enumerate().find(|(i,t)| *i>=slot && t.right>t.left).map(|(_,t)|t.left-sc(2))
+            .or_else(||l.tabs.iter().rev().find(|t|t.right>t.left).map(|t|t.right+sc(2))).unwrap_or(sc(12));
         fill(dc, rc(gx - sc(5), sc(12), gx + sc(5), sc(32)), mix(pal().bg, pal().accent, 0.28), sc(5));
     }
     if let Some(d) = local {
         if let Some(from_t) = l.tabs.get(d.from) {
             let gw = (from_t.right - from_t.left).clamp(sc(76), sc(180));
-            let gl = (d.x - gw / 2).clamp(sc(8), (cr.right - sc(8) - gw).max(sc(8)));
+            let gl = (d.x - gw / 2).clamp(sc(8), (l.caption[0].left - sc(8) - gw).max(sc(8)));
             let g = rc(gl, sc(11), gl + gw, sc(33));
             fill(dc, g, pal().accent, sc(8));
             fill(dc, rc(g.left + 1, g.top + 1, g.right - 1, g.bottom - 1), mix(pal().active, pal().accent, 0.10), sc(7));
@@ -164,6 +159,11 @@ pub(crate) unsafe fn paint_chrome(hwnd: HWND) {
     glow(dc, PLUS, l.plus, pal().bg, pal().hover, sc(6), hot == PLUS);
     SelectObject(dc, f_small);
     text(dc, "\u{E710}", l.plus, pal().dim, DT_CENTER);
+
+    if l.tab_menu.right > l.tab_menu.left {
+        glow(dc, TAB_MENU, l.tab_menu, pal().bg, pal().hover, sc(6), hot == TAB_MENU);
+        text(dc, "\u{E70D}", l.tab_menu, pal().dim, DT_CENTER);
+    }
 
     // toolbar buttons
     SelectObject(dc, f_glyph);
