@@ -1,6 +1,6 @@
 [package]
 name = "plugin-launcher"
-version = "0.9.101"
+version = "0.9.102"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 

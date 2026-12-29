@@ -185,7 +185,7 @@ pub(super) fn search(h: HWND, q: &str) {
         }
         _ => return start_local_search(h, dir, q.to_string(), folder_where()),
     };
-    let work = { let q = q.to_string(); move || Found { request, hits: indexed::query_pipes(&drives, &q), q, root, where_, walked } };
+    let work = { let q = q.to_string(); move || Found { request, hits: indexed::query_pipes(&drives, &q, || !wm::NETWORK_NAV.is_live(request)), q, root, where_, walked } };
     match listing::on_worker(h, work, listing::Answer::Found) {
         Ok(Some(found)) => drives_searched(h, found),
         Ok(None) => prepare_search_list(h, q, Vec::new(), "", "", true), // it takes a while: the title says so
