@@ -82,6 +82,7 @@ jobs:
         shell: pwsh
         run: |
           $failed = @()
+          & .\scripts\qa\Test-TaskbarGeometry.ps1 -SelfTest
           cargo test --locked --release -p topbar window_click_tests
           if ($LASTEXITCODE) { $failed += 'topbar window click' }
           cargo test --locked --release -p topbar workarea::tests

@@ -39,6 +39,7 @@ if(!$InstallerPath -or !$ApprovedSha256){throw 'Specify exact reviewed installer
 $exe=(Resolve-Path -LiteralPath $InstallerPath).Path
 if((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLower() -ne $ApprovedSha256.ToLowerInvariant()){throw 'Installer SHA-256 mismatch'}
 if([System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus -ne 'Online'){throw 'AC power required'}
+if([System.Windows.Forms.Screen]::AllScreens.Count -ne 1){throw 'Geometry fixture requires exactly one display'}
 $meta=@{ fixture_sha256=(Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash.ToLower(); source_sha256=(Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLower(); installer_sha256=$ApprovedSha256.ToLowerInvariant(); processor_count=[Environment]::ProcessorCount; os_version=[Environment]::OSVersion.Version.ToString(); started_utc=[DateTime]::UtcNow.ToString('o') }
 $meta | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $d 'run-metadata.json') -Encoding utf8
 if(Get-Process topbar,WinRust,WinRustLoadFixture -ErrorAction SilentlyContinue){throw 'Existing trial or fixture active'}
@@ -70,6 +71,7 @@ function Measure-Phase([string]$name,[uint32]$barpid){
  if($summary -notcontains 'power=Online'){throw 'Fixture aborted on power transition'}
  if($summary -notcontains 'opened=13' -or $summary -notcontains 'closed=13' -or $summary -notcontains 'maximized=5'){throw 'Fixture did not complete the intended window actions'}
  if($barpid -and @($rows | Where-Object {$_.bar_responding -ne $true}).Count -gt 0){throw 'Panel unresponsive or missing during workload; inspect sample CSV'}
+ & (Join-Path $PSScriptRoot 'Test-TaskbarGeometry.ps1') -SamplesCsv $csv -FixtureLog $out -Phase $name
  $rows | Group-Object work,native,bar,auto | Sort-Object Count -Descending | Select-Object Count,Name | Format-Table -AutoSize
 }
 Measure-Phase 'stock' 0
