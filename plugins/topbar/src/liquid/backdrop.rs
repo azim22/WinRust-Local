@@ -75,10 +75,10 @@ impl Glass {
         let name = crate::wide("WinRustLiveBackdrop");
         let instance = GetModuleHandleW(std::ptr::null());
         let wc = WNDCLASSW { lpfnWndProc: Some(companion_proc), hInstance: instance, lpszClassName: name.as_ptr(), ..std::mem::zeroed() };
-        if RegisterClassW(&wc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS { return Err(Error::from_win32()); }
+        if RegisterClassW(&wc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS { return Err(Error::from_thread()); }
         let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP,
             name.as_ptr(), name.as_ptr(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), instance, std::ptr::null());
-        if h.is_null() { return Err(Error::from_win32()); }
+        if h.is_null() { return Err(Error::from_thread()); }
         let mut pending = PendingWindow(h);
         let on = 1i32;
         windows::core::HRESULT(DwmSetWindowAttribute(h, DWMWA_USE_HOSTBACKDROPBRUSH as u32, (&on as *const i32).cast(), 4)).ok()?;
@@ -90,7 +90,7 @@ impl Glass {
         let geometry = c.compositor.CreateRoundedRectangleGeometry()?;
         visual.SetClip(&c.compositor.CreateGeometricClipWithGeometry(&geometry)?)?;
         target.SetRoot(&visual)?;
-        if SetWindowSubclass(owner, Some(owner_proc), SUBCLASS, 0) == 0 { return Err(Error::from_win32()); }
+        if SetWindowSubclass(owner, Some(owner_proc), SUBCLASS, 0) == 0 { return Err(Error::from_thread()); }
         super::capture::aside(h, true);
         pending.0 = null_mut();
         Ok(Self { hwnd: h, _target: target, visual, geometry, size: (0, 0, 0), radius, clarity: 35, applied_clarity: None, last: None })
@@ -134,7 +134,7 @@ impl Glass {
             // Immediately beneath the real dock, in its own Z-order band. Never
             // promote the companion above an unrelated fullscreen window.
             if SetWindowPos(self.hwnd, owner, r.left, r.top, r.right-r.left, r.bottom-r.top, flags) == 0 {
-                return Err(Error::from_win32())
+                return Err(Error::from_thread())
             }
             self.last = Some(at);
         }
