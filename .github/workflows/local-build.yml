@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   build:
-    if: github.ref_name != 'qa/native-compositor-glass-20261230'
+    if: github.ref_name != 'qa/native-refraction-probe-20261230'
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -105,7 +105,7 @@ jobs:
           if ($failed.Count) { throw ("Failed regression groups: " + ($failed -join ", ")) }
 
   native-glass-probe:
-    if: github.ref_name == 'qa/native-compositor-glass-20261230'
+    if: github.ref_name == 'qa/native-refraction-probe-20261230'
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -122,13 +122,13 @@ jobs:
           $vc = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
           $src = Resolve-Path 'scripts\qa\native-glass\NativeGlassProof.cpp'
           New-Item -ItemType Directory -Path glass-probe -Force | Out-Null
-          $out = Join-Path (Resolve-Path glass-probe) 'NativeGlassProof.exe'
-          $line = "call ""$vc"" && cl /nologo /std:c++20 /EHsc /W4 /O2 /DUNICODE /D_UNICODE ""$src"" /Fe:""$out"" /link dwmapi.lib user32.lib gdi32.lib windowsapp.lib CoreMessaging.lib"
+          $out = Join-Path (Resolve-Path glass-probe) 'NativeRefractionProof.exe'
+          $line = "call ""$vc"" && cl /nologo /std:c++20 /EHsc /W4 /O2 /DUNICODE /D_UNICODE ""$src"" /Fe:""$out"" /link dwmapi.lib user32.lib gdi32.lib windowsapp.lib CoreMessaging.lib dxguid.lib d2d1.lib"
           & cmd.exe /d /c $line
           if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $out)) { throw "Compile failed: $LASTEXITCODE" }
           @{
             commit = (git rev-parse HEAD).Trim()
-            name = 'NativeGlassProof.exe'
+            name = 'NativeRefractionProof.exe'
             sha256 = (Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLower()
             source_sha256 = (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash.ToLower()
             size = (Get-Item -LiteralPath $out).Length
@@ -138,7 +138,7 @@ jobs:
       - name: Upload QA proof, no release
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: NativeGlassProof
+          name: NativeRefractionProof
           path: glass-probe/
           retention-days: 7
           if-no-files-found: error

@@ -5,6 +5,10 @@
 #include <dwmapi.h>
 #include <DispatcherQueue.h>
 #include <windows.ui.composition.interop.h>
+#include <windows.graphics.effects.interop.h>
+#include <d2d1effects.h>
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Graphics.Effects.h>
 #include <winrt/Windows.System.h>
 #include <winrt/Windows.UI.h>
 #include <winrt/Windows.UI.Composition.h>
@@ -22,6 +26,50 @@ using namespace Windows::UI::Composition;
 using namespace Windows::UI::Composition::Desktop;
 using namespace Windows::Foundation::Numerics;
 namespace abi = ABI::Windows::UI::Composition::Desktop;
+namespace awge=ABI::Windows::Graphics::Effects;
+namespace wge=winrt::Windows::Graphics::Effects;
+namespace wf=winrt::Windows::Foundation;
+// Describe the documented affine effect directly; no Win2D package, screen
+// capture, private interfaces, or pixel manipulation in the production path.
+struct TranslateEffect : winrt::implements<TranslateEffect,wge::IGraphicsEffect,wge::IGraphicsEffectSource,awge::IGraphicsEffectD2D1Interop> {
+    float shift;
+    wge::IGraphicsEffectSource source{nullptr};
+    hstring name=L"MoveBackdrop";
+    TranslateEffect(float x,wge::IGraphicsEffectSource const& s):shift(x),source(s){}
+    hstring Name(){return name;}
+    void Name(hstring const& n){name=n;}
+    HRESULT STDMETHODCALLTYPE GetEffectId(GUID* out) noexcept override {if(!out)return E_POINTER;*out=CLSID_D2D12DAffineTransform;return S_OK;}
+    HRESULT STDMETHODCALLTYPE GetNamedPropertyMapping(LPCWSTR n,UINT* i,awge::GRAPHICS_EFFECT_PROPERTY_MAPPING* m) noexcept override {
+        if(!n||!i||!m)return E_POINTER;
+        *m=awge::GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT;
+        if(wcscmp(n,L"InterpolationMode")==0)*i=D2D1_2DAFFINETRANSFORM_PROP_INTERPOLATION_MODE;
+        else if(wcscmp(n,L"BorderMode")==0)*i=D2D1_2DAFFINETRANSFORM_PROP_BORDER_MODE;
+        else if(wcscmp(n,L"TransformMatrix")==0)*i=D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX;
+        else if(wcscmp(n,L"Sharpness")==0)*i=D2D1_2DAFFINETRANSFORM_PROP_SHARPNESS;
+        else return E_INVALIDARG;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetPropertyCount(UINT* out) noexcept override {if(!out)return E_POINTER;*out=4;return S_OK;}
+    HRESULT STDMETHODCALLTYPE GetProperty(UINT i,ABI::Windows::Foundation::IPropertyValue** out) noexcept override {
+        if(!out)return E_POINTER;*out=nullptr;
+        try {
+            wf::IInspectable value{nullptr};
+            switch(i){
+                case D2D1_2DAFFINETRANSFORM_PROP_INTERPOLATION_MODE: value=wf::PropertyValue::CreateUInt32(D2D1_2DAFFINETRANSFORM_INTERPOLATION_MODE_LINEAR);break;
+                case D2D1_2DAFFINETRANSFORM_PROP_BORDER_MODE: value=wf::PropertyValue::CreateUInt32(D2D1_BORDER_MODE_HARD);break;
+                case D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX: {const std::array<float,6> m{1,0,0,1,shift,0};value=wf::PropertyValue::CreateSingleArray(m);break;}
+                case D2D1_2DAFFINETRANSFORM_PROP_SHARPNESS: value=wf::PropertyValue::CreateSingle(0.0f);break;
+                default:return E_BOUNDS;
+            }
+            winrt::copy_to_abi(value.as<wf::IPropertyValue>(),*reinterpret_cast<void**>(out));return S_OK;
+        }catch(...){return winrt::to_hresult();}
+    }
+    HRESULT STDMETHODCALLTYPE GetSourceCount(UINT* out) noexcept override {if(!out)return E_POINTER;*out=1;return S_OK;}
+    HRESULT STDMETHODCALLTYPE GetSource(UINT i,awge::IGraphicsEffectSource** out) noexcept override {
+        if(!out)return E_POINTER;*out=nullptr;if(i)return E_BOUNDS;
+        try{winrt::copy_to_abi(source,*reinterpret_cast<void**>(out));return S_OK;}catch(...){return winrt::to_hresult();}
+    }
+};
 static int phase=0;
 static constexpr int BGW=640, BGH=300, OX=80, OY=72, OW=480, OH=156;
 static constexpr wchar_t BgClass[]=L"WinRustGlassSyntheticBackdrop", GlassClass[]=L"WinRustGlassProof";
@@ -30,10 +78,8 @@ static LRESULT CALLBACK bgProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if(m==WM_PAINT) {
         PAINTSTRUCT ps{}; HDC dc=BeginPaint(h,&ps);
         RECT r{0,0,BGW/2,BGH}; auto b=CreateSolidBrush(phase?RGB(16,40,240):RGB(240,40,16)); FillRect(dc,&r,b); DeleteObject(b);
-        for(int x=BGW/2;x<BGW;x+=8) {
-            const bool white=((x-BGW/2)/8)%2 != 0; RECT s{x,0,x+8,BGH};
-            FillRect(dc,&s,(HBRUSH)GetStockObject(white?WHITE_BRUSH:BLACK_BRUSH));
-        }
+        RECT right{BGW/2,0,BGW,BGH}; auto reverse=CreateSolidBrush(phase?RGB(240,40,16):RGB(16,40,240));
+        FillRect(dc,&right,reverse);DeleteObject(reverse);
         EndPaint(h,&ps); return 0;
     }
     if(m==WM_ERASEBKGND)return 1;
@@ -72,7 +118,7 @@ int wmain(int argc,wchar_t** argv) {
     if(argc!=2)return 2;
     const std::filesystem::path output(argv[1]); if(std::filesystem::exists(output))return 3; std::ofstream out{output,std::ios::out};
     if(!out)return 3;
-    out<<"frame,ref_r,ref_b,glass_r,glass_b,ref_checker_span,glass_checker_span\n";
+    out<<"shift,phase,left_ref,right_ref,edge_x\n";
     try {
         SetProcessDPIAware();
         init_apartment(apartment_type::single_threaded);
@@ -99,34 +145,42 @@ int wmain(int argc,wchar_t** argv) {
         ShowWindow(bg.h,SW_SHOWNOACTIVATE);UpdateWindow(bg.h);
         SetWindowPos(glass.h,HWND_TOPMOST,x+OX,y+OY,OW,OH,SWP_NOACTIVATE|SWP_SHOWWINDOW);
         pump(800);
-        int changes=0, blurred=0, prior=0;
-        for(int f=0;f<12;++f) {
-            phase=f%2;InvalidateRect(bg.h,nullptr,FALSE);UpdateWindow(bg.h);pump(110);check_hresult(DwmFlush());
-            const COLORREF expected=phase?RGB(16,40,240):RGB(240,40,16);
-            const COLORREF ref=sample(x+160,y+OY-12);
-            if(error(ref,expected)>18)throw hresult_error(E_FAIL,L"Synthetic reference obscured or stale");
-            if(!IsWindowVisible(glass.h))throw hresult_error(E_FAIL,L"Glass window disappeared");
-            const COLORREF px=sample(x+160,y+OY+OH/2);
-            int rmin=255,rmax=0,gmin=255,gmax=0;
-            for(int i=0;i<16;i++) {
-                int sx=x+BGW/2+32+i*8+4;
-                int rv=luminance(sample(sx,y+OY-12)),gv=luminance(sample(sx,y+OY+OH/2));
-                rmin=std::min(rmin,rv);rmax=std::max(rmax,rv);gmin=std::min(gmin,gv);gmax=std::max(gmax,gv);
+        std::array<double,3> means{};
+        int mode=0;
+        for(int shift : {0,40,-40}) {
+            if(shift==0)root.Brush(compositor.CreateHostBackdropBrush());
+            else {
+                auto effect=winrt::make<TranslateEffect>(float(shift),CompositionEffectSourceParameter(L"Scene"));
+                auto brush=compositor.CreateEffectFactory(effect).CreateBrush();
+                brush.SetSourceParameter(L"Scene",compositor.CreateHostBackdropBrush());
+                root.Brush(brush);
             }
-            int rspan=rmax-rmin,gspan=gmax-gmin;
-            if(rspan<200)throw hresult_error(E_FAIL,L"Checker reference obscured");
-            if(gspan<rspan*0.65)blurred++;
-            int actual=contrast(px);
-            if(f && (phase?prior-actual:actual-prior)>15)changes++;
-            prior=actual;
-            out<<f<<','<<int(GetRValue(ref))<<','<<int(GetBValue(ref))<<','<<int(GetRValue(px))<<','<<int(GetBValue(px))<<','<<rspan<<','<<gspan<<'\n';out.flush();
+            pump(250);
+            for(int f=0;f<4;++f) {
+                phase=f%2;InvalidateRect(bg.h,nullptr,FALSE);UpdateWindow(bg.h);pump(110);check_hresult(DwmFlush());
+                auto left=sample(x+120,y+OY-12),right=sample(x+520,y+OY-12);
+                auto expected=phase?RGB(16,40,240):RGB(240,40,16);
+                auto opposite=phase?RGB(240,40,16):RGB(16,40,240);
+                if(error(left,expected)>18||error(right,opposite)>18)throw hresult_error(E_FAIL,L"Synthetic reference obscured");
+                int crossing=-1,previous=0;const int sign=phase?-1:1;
+                for(int sx=200;sx<=440;sx+=2) {
+                    int contrastAt=sign*contrast(sample(x+sx,y+OY+OH/2));
+                    if(sx==200&&contrastAt<40)throw hresult_error(E_FAIL,L"Left edge has no live color");
+                    if(sx==440&&contrastAt>-40)throw hresult_error(E_FAIL,L"Right edge has no live color");
+                    if(sx>200&&previous>0&&contrastAt<=0&&crossing<0)crossing=sx;
+                    previous=contrastAt;
+                }
+                if(crossing<0)throw hresult_error(E_FAIL,L"No chromatic boundary");
+                out<<shift<<','<<phase<<','<<contrast(left)<<','<<contrast(right)<<','<<crossing<<'\n';out.flush();
+                means[mode]+=crossing/4.0;
+            }
+            mode++;
         }
-        out<<"# transitions="<<changes<<"/11 blurred="<<blurred<<"/12\n";
+        out<<"# base="<<means[0]<<" positive="<<means[1]<<" negative="<<means[2]<<"\n";
         target.Root(nullptr);
-        // Must respond every time AND reduce spatial contrast, not simply show transparent pixels.
-        return changes==11 && blurred==12?0:4;
+        // Require opposite shifts of at least 24px while each source flips four times.
+        return std::abs(means[1]-means[0])>=24 && std::abs(means[2]-means[0])>=24 && (means[1]-means[0])*(means[2]-means[0])<0?0:4;
     } catch(hresult_error const& e) {
         out<<"# HRESULT=0x"<<std::hex<<uint32_t(e.code())<<" "<<to_string(e.message())<<"\n";return 1;
     }catch(std::exception const& e){out<<"# ERROR "<<e.what()<<"\n";return 1;}
 }
-

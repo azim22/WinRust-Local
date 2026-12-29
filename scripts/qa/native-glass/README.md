@@ -1,21 +1,16 @@
-# Native live glass acceptance proof
+# Native live glass: optical-shift experiment
 
-Opt-in isolated Windows 11 diagnostic, not a product component and not an installer.
-It creates two temporary **synthetic** windows. The foreground uses documented
-WinRT DesktopWindowTarget + DWM host backdrop attribute + a rounded composition
-visual. Its brush is set once. The underlying synthetic window flips red/blue
-and contains a high contrast checker pattern; the sampler performs bounded
-read-only measurements only within that fixture (no screenshots saved).
-Success requires 11/11 live chromatic transitions and 12/12 reduced spatial
-checker contrast. This is only a test of live compositor blur, **not** yet
-proof of optical distortion, all docking geometries, inputs or production load.
+This branch deliberately replaces the previous isolated blur diagnostic with a
+separate affine-transform test. The earlier 2998b47 probe remains unchanged in
+its own branch. The background is a synthetic two-colour field; it reverses
+four times per condition. Sample the boundary with a host backdrop brush, then
+apply a documented Direct2D 2D affine transform via the Windows compositor
+effect graph (+40 and -40px). Success requires the two measured boundary shifts
+to differ from the baseline by at least 24px in opposite directions while the
+background colours still respond each time. It does not prove production
+per-pixel refraction, an edge mask, or integrated dock performance.
 
-Microsoft documentation:
-- https://learn.microsoft.com/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute
-- https://learn.microsoft.com/uwp/api/windows.ui.composition.compositor.createhostbackdropbrush
-- https://github.com/microsoft/Windows.UI.Composition-Win32-Samples
-
-Run locally with a unique CSV destination while no other windows cover the
-test area. Exit 0 means the synthetic test thresholds passed; exit 4 means
-the native layer did not satisfy live+blur; exit 1 is an invalid/failed probe.
-Never interpret an HRESULT success alone as proof of working glass.
+No screen image is saved. Implementation uses documented
+IGraphicsEffectD2D1Interop and CLSID_D2D12DAffineTransform only. See:
+https://learn.microsoft.com/windows/win32/api/windows.graphics.effects.interop/nn-windows-graphics-effects-interop-igraphicseffectd2d1interop
+https://learn.microsoft.com/windows/win32/direct2d/2d-affine-transform
