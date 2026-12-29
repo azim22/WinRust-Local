@@ -44,6 +44,7 @@ pub(crate) fn home(at: Option<(i32, i32)>) {
 
 /// Forgets a window that closed.
 pub(crate) fn forget(hwnd: HWND) {
+    super::backdrop::forget(hwnd);
     CACHE.with_borrow_mut(|c| c.remove(&(hwnd as isize)));
     aside(hwnd, false);
     super::tilt_fill::forget_tilt(hwnd);

@@ -1,0 +1,195 @@
+//! DWM-owned live backdrop for the layered Oxid dock. The companion holds only a
+//! CompositionBackdropBrush; the existing per-pixel foreground keeps icons and input.
+//! No screen capture, readback, background polling or new UI thread.
+use super::*;
+use std::cell::Cell;
+use windows::core::{Error, Interface, Result};
+use windows::System::{DispatcherQueue, DispatcherQueueController};
+use windows::UI::Composition::{Compositor, CompositionRoundedRectangleGeometry, SpriteVisual, Desktop::DesktopWindowTarget};
+use windows::Win32::System::WinRT::{
+    CreateDispatcherQueueController, DispatcherQueueOptions, DQTYPE_THREAD_CURRENT, DQTAT_COM_STA,
+    RoInitialize, RO_INIT_SINGLETHREADED, Composition::ICompositorDesktopInterop,
+};
+use windows_numerics::Vector2;
+use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_HOSTBACKDROPBRUSH};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+
+const SUBCLASS: usize = 0x5752_474C;
+struct Context { compositor: Compositor, _queue: Option<DispatcherQueueController> }
+struct Glass {
+    hwnd: HWND,
+    _target: DesktopWindowTarget,
+    visual: SpriteVisual,
+    geometry: CompositionRoundedRectangleGeometry,
+    size: (i32, i32, i32),
+    radius: i32,
+    clarity: u8,
+    applied_clarity: Option<u8>,
+    last: Option<[i32; 4]>,
+}
+thread_local! {
+    // Context lives on the existing STA message pump for the process lifetime.
+    static CONTEXT: RefCell<Option<Result<Context>>> = const { RefCell::new(None) };
+    static SURFACES: RefCell<HashMap<isize, Option<Glass>>> = RefCell::new(HashMap::new());
+    static BUSY: Cell<bool> = const { Cell::new(false) };
+}
+struct Guard;
+impl Drop for Guard { fn drop(&mut self) { BUSY.set(false); } }
+fn enter() -> Option<Guard> { if BUSY.replace(true) { None } else { Some(Guard) } }
+
+impl Context {
+    unsafe fn new() -> Result<Self> {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        let queue = if DispatcherQueue::GetForCurrentThread().is_ok() { None } else {
+            Some(CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: std::mem::size_of::<DispatcherQueueOptions>() as u32,
+                threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA,
+            })?)
+        };
+        Ok(Self { compositor: Compositor::new()?, _queue: queue })
+    }
+}
+
+struct PendingWindow(HWND);
+impl Drop for PendingWindow { fn drop(&mut self) { if !self.0.is_null() { unsafe { DestroyWindow(self.0); } } } }
+impl Drop for Glass {
+    fn drop(&mut self) {
+        unsafe { super::capture::aside(self.hwnd, false); DestroyWindow(self.hwnd); }
+    }
+}
+unsafe extern "system" fn companion_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_NCHITTEST => HTTRANSPARENT as LRESULT,
+        WM_MOUSEACTIVATE => MA_NOACTIVATEANDEAT as LRESULT,
+        WM_ERASEBKGND => 1,
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            BeginPaint(hwnd, &mut ps); EndPaint(hwnd, &ps); 0
+        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+impl Glass {
+    unsafe fn new(owner: HWND, radius: i32, c: &Context) -> Result<Self> {
+        let name = crate::wide("WinRustLiveBackdrop");
+        let instance = GetModuleHandleW(std::ptr::null());
+        let wc = WNDCLASSW { lpfnWndProc: Some(companion_proc), hInstance: instance, lpszClassName: name.as_ptr(), ..std::mem::zeroed() };
+        if RegisterClassW(&wc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS { return Err(Error::from_win32()); }
+        let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP,
+            name.as_ptr(), name.as_ptr(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), instance, std::ptr::null());
+        if h.is_null() { return Err(Error::from_win32()); }
+        let mut pending = PendingWindow(h);
+        let on = 1i32;
+        windows::core::HRESULT(DwmSetWindowAttribute(h, DWMWA_USE_HOSTBACKDROPBRUSH as u32, (&on as *const i32).cast(), 4)).ok()?;
+        let interop: ICompositorDesktopInterop = c.compositor.cast()?;
+        let target = interop.CreateDesktopWindowTarget(windows::Win32::Foundation::HWND(h), true)?;
+        let visual = c.compositor.CreateSpriteVisual()?;
+        visual.SetBrush(&c.compositor.CreateHostBackdropBrush()?)?;
+        visual.SetIsHitTestVisible(false)?;
+        let geometry = c.compositor.CreateRoundedRectangleGeometry()?;
+        visual.SetClip(&c.compositor.CreateGeometricClipWithGeometry(&geometry)?)?;
+        target.SetRoot(&visual)?;
+        if SetWindowSubclass(owner, Some(owner_proc), SUBCLASS, 0) == 0 { return Err(Error::from_win32()); }
+        super::capture::aside(h, true);
+        pending.0 = null_mut();
+        Ok(Self { hwnd: h, _target: target, visual, geometry, size: (0, 0, 0), radius, clarity: 35, applied_clarity: None, last: None })
+    }
+
+    unsafe fn resize(&mut self, w: i32, h: i32) -> Result<()> {
+        let r = self.radius.clamp(0, w.min(h) / 2);
+        if self.size == (w,h,r) { return Ok(()) }
+        let size = Vector2 { X: w as f32, Y: h as f32 };
+        self.visual.SetSize(size)?;
+        self.geometry.SetSize(size)?;
+        self.geometry.SetCornerRadius(Vector2 { X: r as f32, Y: r as f32 })?;
+        // Win32 hit-test region follows the visible rounded material. The foreground
+        // is still responsible for every actual dock interaction.
+        let region = CreateRoundRectRgn(0,0,w+1,h+1,(2*r).max(1),(2*r).max(1));
+        if !region.is_null() && SetWindowRgn(self.hwnd, region, 0) == 0 { DeleteObject(region); }
+        self.size = (w,h,r);
+        Ok(())
+    }
+
+    unsafe fn sync(&mut self, owner: HWND) -> Result<()> {
+        let mut r: RECT = std::mem::zeroed();
+        if GetWindowRect(owner, &mut r) == 0 || IsWindowVisible(owner) == 0 || IsIconic(owner) != 0
+            || super::tilt_fill::tilted(owner) || MonitorFromRect(&r, MONITOR_DEFAULTTONULL).is_null()
+            || r.right <= r.left || r.bottom <= r.top {
+            if IsWindowVisible(self.hwnd) != 0 { ShowWindow(self.hwnd, SW_HIDE); }
+            self.last = None;
+            return Ok(())
+        }
+        let at = [r.left, r.top, r.right, r.bottom];
+        self.resize(r.right-r.left, r.bottom-r.top)?;
+        if self.applied_clarity != Some(self.clarity) {
+            // Blend the compositor's native blur with the unblurred desktop; no synthetic
+            // image or blur radius is manufactured by the application.
+            self.visual.SetOpacity(1.0 - 0.75 * self.clarity.min(100) as f32 / 100.0)?;
+            self.applied_clarity = Some(self.clarity);
+        }
+        let reorder = GetWindow(owner, GW_HWNDNEXT) != self.hwnd;
+        if self.last != Some(at) || IsWindowVisible(self.hwnd) == 0 || reorder {
+            let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER | if reorder { 0 } else { SWP_NOZORDER };
+            // Immediately beneath the real dock, in its own Z-order band. Never
+            // promote the companion above an unrelated fullscreen window.
+            if SetWindowPos(self.hwnd, owner, r.left, r.top, r.right-r.left, r.bottom-r.top, flags) == 0 {
+                return Err(Error::from_win32())
+            }
+            self.last = Some(at);
+        }
+        Ok(())
+    }
+}
+
+unsafe extern "system" fn owner_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _: usize, _: usize) -> LRESULT {
+    if msg == WM_NCDESTROY { forget(hwnd); }
+    let result = DefSubclassProc(hwnd, msg, wp, lp);
+    if matches!(msg, WM_WINDOWPOSCHANGED | WM_SHOWWINDOW | WM_DPICHANGED) { sync(hwnd); }
+    result
+}
+
+/// Prepare once when painting a dock; changes to desktop contents never enter this path.
+pub(super) unsafe fn prepare(owner: HWND, radius: i32, clarity: u8) -> bool {
+    if owner.is_null() || super::PICTURE.get().is_some() || IsWindow(owner) == 0 { return false; }
+    // Shelf has a different outer silhouette; don't put a mismatched rounded window under it.
+    if owner as isize != crate::BAR.load(Relaxed) && !crate::second::is_bar(owner) { return false; }
+    let Some(_guard) = enter() else { return false; };
+    SURFACES.with_borrow_mut(|m| {
+        let item = m.entry(owner as isize).or_insert_with(|| {
+            CONTEXT.with_borrow_mut(|state| {
+                let ctx = state.get_or_insert_with(|| Context::new());
+                match ctx.as_ref().map_err(Clone::clone).and_then(|c| Glass::new(owner,radius,c)) {
+                    Ok(g) => Some(g),
+                    Err(e) => { eprintln!("native dock backdrop unavailable: {e}"); None }
+                }
+            })
+        });
+        let Some(g) = item.as_mut() else { return false };
+        g.radius = radius;
+        g.clarity = clarity;
+        if let Err(e) = g.sync(owner) {
+            eprintln!("native dock backdrop sync failed: {e}");
+            *item = None;
+            return false;
+        }
+        true
+    })
+}
+pub(crate) unsafe fn sync(hwnd: HWND) {
+    let Some(_guard) = enter() else { return; };
+    SURFACES.with_borrow_mut(|m| if let Some(item) = m.get_mut(&(hwnd as isize)) {
+        if let Some(g) = item.as_mut() {
+            if g.sync(hwnd).is_err() { *item = None; InvalidateRect(hwnd, std::ptr::null(), 0); }
+        }
+    });
+}
+pub(super) fn forget(hwnd: HWND) {
+    let removed = SURFACES.try_with(|m| m.try_borrow_mut().ok().and_then(|mut m| m.remove(&(hwnd as isize)))).ok().flatten();
+    if removed.is_some() { unsafe { RemoveWindowSubclass(hwnd, Some(owner_proc), SUBCLASS); } }
+    drop(removed);
+}
+pub(super) fn clear() {
+    let ids = SURFACES.with_borrow(|m| m.keys().copied().collect::<Vec<_>>());
+    for id in ids { forget(id as HWND); }
+}

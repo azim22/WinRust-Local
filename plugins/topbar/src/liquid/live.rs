@@ -1,5 +1,6 @@
 //! Native translucent dock: Windows blends the cached premultiplied foreground against the
-//! current desktop every composition frame. There is no capture, CPU readback or refraction.
+//! current desktop every composition frame. The optional native backdrop adds real blur;
+//! a cached directional glass rim supplies the edge highlights without sampling pixels.
 use super::*;
 use super::capture::{CACHE, cut, flat};
 use super::fade::Key;
@@ -41,9 +42,40 @@ pub(super) fn finish_span(px: &mut [u32], native: bool) {
     }
 }
 
+/// Signed distance to the rounded outline; the near-edge specular band is
+/// calculated only when the foreground buffer changes size, tint or theme.
+fn rim_distance(x: i32, y: i32, w: i32, h: i32, radius: i32) -> f32 {
+    let r = radius.clamp(0, w.min(h) / 2) as f32;
+    let qx = (x as f32 + 0.5 - w as f32 * 0.5).abs() - (w as f32 * 0.5 - r);
+    let qy = (y as f32 + 0.5 - h as f32 * 0.5).abs() - (h as f32 * 0.5 - r);
+    r - (qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0))
+}
+
+fn bevel(pixels: &mut [u32], spans: &[(i32,i32)], w: i32, h: i32, r: i32, light: bool) {
+    let band = (h as f32 * 0.065).clamp(1.5, 4.0);
+    for (y, &(a,b)) in spans.iter().enumerate() {
+        for x in a..b {
+            let depth = rim_distance(x,y as i32,w,h,r);
+            if depth > band || depth < 0.0 { continue }
+            let p = &mut pixels[y*w as usize+x as usize];
+            let top = 1.0 - y as f32 / h.max(1) as f32;
+            let falloff = (1.0 - depth / band).clamp(0.0, 1.0);
+            // Narrow directional reflection and a darker lower lip. The background is
+            // still live underneath; this is a specular contour, not optical refraction.
+            *p = source_over(*p, [255,255,255], falloff * (0.10 + 0.46 * top));
+            *p = source_over(*p, [0,0,0], falloff * (1.0-top) * if light {0.28} else {0.15});
+        }
+    }
+}
+
+#[cfg(test)]
 pub(super) fn base(hwnd: HWND, frame: &mut [u32], w: i32, h: i32, radius: i32, tint: u8, light: bool, live: bool) {
+    base_with_glass(hwnd,frame,w,h,radius,tint,light,live,false)
+}
+
+pub(super) fn base_with_glass(hwnd: HWND, frame: &mut [u32], w: i32, h: i32, radius: i32, tint: u8, light: bool, live: bool, compositor_glass: bool) {
     let alpha = opacity(tint);
-    let key = Key { w, h, radius, mat: Mat::Bar as u8, tint, light, native_alpha: alpha, ..Key::default() };
+    let key = Key { w, h, radius, mat: Mat::Bar as u8, tint, light, native_alpha: alpha, compositor_glass, ..Key::default() };
     CACHE.with_borrow_mut(|c| {
         let id = hwnd as isize;
         if !c.contains_key(&id) {
@@ -62,6 +94,7 @@ pub(super) fn base(hwnd: HWND, frame: &mut [u32], w: i32, h: i32, radius: i32, t
             let mut bg = vec![0xFF00_0000 | flat(Mat::Bar, light); frame.len()];
             e.spans = cut(&mut bg, w, h, radius);
             bg.iter_mut().for_each(|p| *p = scale_alpha(*p, alpha));
+            if compositor_glass { bevel(&mut bg, &e.spans, w, h, radius, light); }
             e.baked = bg;
             e.key = key;
         }
@@ -120,6 +153,21 @@ mod tests {
         assert_eq!(px, [0x76402010, 0xFF000000, 0xFF224466, 0xFF11FF11, 0x80665544]);
         finish_span(&mut px, false);
         assert_eq!(px[0] >> 24, 255);
+    }
+
+    #[test]
+    fn specular_rim_preserves_clear_center_and_transparent_corners() {
+        let h = 44; let w = 100; let r = 18;
+        let mut plain = vec![0; (w*h) as usize];
+        let mut glass = plain.clone();
+        base(100 as HWND, &mut plain, w,h,r,35,false,true);
+        base_with_glass(101 as HWND, &mut glass,w,h,r,35,false,true,true);
+        assert_eq!(glass[(h/2*w+w/2) as usize],plain[(h/2*w+w/2) as usize]);
+        assert_eq!(glass[0],plain[0]);
+        assert!(glass[(w/2) as usize] > plain[(w/2) as usize]);
+        assert!(glass[(w/2) as usize] > glass[((h-1)*w+w/2) as usize]);
+        assert!(glass.iter().all(|p| [0,8,16].iter().all(|&s| (p >> s & 255) <= p >> 24)));
+        CACHE.with_borrow(|cache| { let e=&cache[&101]; assert!(e.key.compositor_glass && e.cap_px.is_empty() && e.asked.is_none()); });
     }
 
     #[test]

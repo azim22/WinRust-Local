@@ -17,9 +17,13 @@ pub(crate) unsafe fn base(hwnd: HWND, bits: *mut u32, w: i32, h: i32, radius: i3
     let cfg = winrust_common::style::glass_cfg();
     let light = winrust_common::style::mac_light();
     if mat == Mat::Bar && cfg.liquid && cfg.live_dock {
-        super::live::base(hwnd, frame, w, h, radius, cfg.tint, light, live);
+        let native = if cfg.native_glass { super::backdrop::prepare(hwnd, radius, cfg.clarity) } else {
+            super::backdrop::forget(hwnd); false
+        };
+        super::live::base_with_glass(hwnd, frame, w, h, radius, cfg.tint, light, live, native);
         return; // no desktop capture, no GPU readback and no background timer
     }
+    if mat == Mat::Bar { super::backdrop::forget(hwnd); }
     let gpu = cfg.liquid && mat != Mat::Label;
     if gpu { warm(); } else if !cfg.liquid { super::gpu::stop_worker(); }
     let id = hwnd as isize;
@@ -66,7 +70,7 @@ pub(crate) unsafe fn base(hwnd: HWND, bits: *mut u32, w: i32, h: i32, radius: i3
     CACHE.with_borrow_mut(|c| {
         let e = c.entry(id).or_default();
         e.live = live;
-        let key = Key { serial: if use_gpu { e.serial } else { 0 }, x: scene.left, y: scene.top, w, h, radius, mat: mat as u8, tint: cfg.tint, clarity: cfg.clarity, light, gpu: use_gpu, native_alpha: 0 };
+        let key = Key { serial: if use_gpu { e.serial } else { 0 }, x: scene.left, y: scene.top, w, h, radius, mat: mat as u8, tint: cfg.tint, clarity: cfg.clarity, light, gpu: use_gpu, native_alpha: 0, compositor_glass: false };
         if e.key != key || e.baked.len() != frame.len() {
             let t0 = std::time::Instant::now();
             let (sw, sh) = (w + 2 * m, h + 2 * m);

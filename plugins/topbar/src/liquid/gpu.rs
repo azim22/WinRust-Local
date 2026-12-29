@@ -171,6 +171,7 @@ pub(crate) fn stop_worker() {
 
 /// Lets the GPU go (the style has no glass any more) and releases cached surface buffers, tilt frame, and pacer.
 pub(crate) fn stop() {
+    super::backdrop::clear();
     super::capture::CACHE.with_borrow_mut(|c| {
         c.clear();
         c.shrink_to_fit();
@@ -183,6 +184,8 @@ pub(crate) fn stop() {
 /// Releases GPU and glass caches whenever the active style or glass settings no longer need them.
 pub(crate) fn sync_gpu() {
     let style_glass = crate::style().glass();
+    let cfg = winrust_common::style::glass_cfg();
+    if !style_glass || !cfg.liquid || !cfg.live_dock || !cfg.native_glass { super::backdrop::clear(); }
     if !style_glass {
         stop();
     } else if !needs_gpu(style_glass, winrust_common::style::glass_cfg().liquid) {

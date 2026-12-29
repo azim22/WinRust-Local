@@ -45,6 +45,7 @@ pub(crate) unsafe fn tilt(hwnd: HWND, k: f32) {
         changed && !t.frame.is_empty()
     });
     if again {
+        super::backdrop::sync(hwnd); // a tilted/fading dock must not leave a separate blur rectangle
         show_tilted(hwnd);
     }
 }

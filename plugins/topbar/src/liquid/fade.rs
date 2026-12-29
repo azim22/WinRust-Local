@@ -19,6 +19,7 @@ pub(super) struct Key {
     pub(super) gpu: bool,
     /// Nonzero only for the true translucent dock: background opacity, not capture.
     pub(super) native_alpha: u8,
+    pub(super) compositor_glass: bool,
 }
 
 /// What a surface remembers between frames.

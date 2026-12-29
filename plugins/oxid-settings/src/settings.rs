@@ -69,11 +69,18 @@ impl Glass {
                         });
                         if cfg.liquid {
                             ui.separator();
-                            SettingsRow::new(t!("Живая прозрачность дока", "Live dock transparency", ar: "شفافية مباشرة", zh: "实时透明", es: "Transparencia en vivo", tw: "即時透明", uk: "Жива прозорість", ja: "ライブ透過", pt: "Transparência ao vivo", fr: "Transparence en direct", de: "Live-Transparenz", tr: "Canlı saydamlık")).icon(Icon::Layers, Color::GREEN).show(ui, |ui| {
+                            SettingsRow::new(t!("Живой фон дока", "Live dock backdrop", ar: "شفافية مباشرة", zh: "实时透明", es: "Transparencia en vivo", tw: "即時透明", uk: "Жива прозорість", ja: "ライブ透過", pt: "Transparência ao vivo", fr: "Transparence en direct", de: "Live-Transparenz", tr: "Canlı saydamlık")).icon(Icon::Layers, Color::GREEN).show(ui, |ui| {
                                 ui.add(Toggle::new(&mut cfg.live_dock));
                             });
                             if cfg.live_dock {
-                                ui.caption(t!("Фон дока рисует Windows без снимков экрана. Степень прозрачности — Оттенок; преломление не применяется.", "Windows composites the dock without screen copies. Tint controls opacity; no simulated refraction."));
+                                SettingsRow::new(t!("Живое стекло", "Live glass")).icon(Icon::Layers, Color::GREEN).show(ui, |ui| {
+                                    ui.add(Toggle::new(&mut cfg.native_glass));
+                                });
+                                ui.caption(if cfg.native_glass {
+                                    t!("Нативное размытие Windows и световой кант, без снимков. Преломление пока не имитируется.", "Native Windows blur and glass highlights, no screen copies. Refraction is not simulated yet.")
+                                } else {
+                                    t!("Прозрачный фон без размытия, без снимков экрана.", "Translucent background without blur or screen copies.")
+                                });
                             }
                         }
                         if cfg.liquid && !cfg.live_dock {

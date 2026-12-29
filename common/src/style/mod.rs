@@ -262,7 +262,10 @@ mod tests {
         assert_eq!((old.recent, old.links, old.store), (6, START_LINKS_DEFAULT, false));
         let mine = GlassCfg { recent: 8, links: 0b101, store: true, ..GLASS_DEFAULT };
         assert_eq!(parse_glass(&glass_text(&mine)), mine);
-        assert!(old.live_dock);
+        assert!(old.live_dock && old.native_glass);
+        let alpha = parse_glass("live_dock=1\nnative_glass=0\n");
+        assert!(alpha.live_dock && !alpha.native_glass);
+        assert_eq!(parse_glass(&glass_text(&alpha)), alpha);
         let legacy = parse_glass("live_dock=0\n");
         assert!(!legacy.live_dock);
         assert_eq!(parse_glass(&glass_text(&legacy)), legacy);
