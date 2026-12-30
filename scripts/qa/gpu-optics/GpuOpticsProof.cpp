@@ -103,11 +103,25 @@ float4 ps(VSOut input):SV_Target{
  rgb=lerp(rgb,1,0.14*rim*optical*(1-p.y/156));
  return float4(rgb*cover,cover);
 })";
+static constexpr char compare_shader[]=R"(
+Texture2D<float4> before : register(t0);
+Texture2D<float4> after : register(t1);
+RWByteAddressBuffer flag : register(u0);
+[numthreads(16,16,1)]
+void cs(uint3 id:SV_DispatchThreadID){
+ uint w,h;before.GetDimensions(w,h);if(id.x>=w||id.y>=h)return;
+ if(any(before.Load(int3(id.xy,0))!=after.Load(int3(id.xy,0)))){uint old;flag.InterlockedOr(0,1,old);}
+})";
 struct Gpu {
  com_ptr<ID3D11Device> dev;com_ptr<ID3D11DeviceContext> ctx;
  com_ptr<IDXGISwapChain1> swap;
- com_ptr<ID3D11Texture2D> crop,verification,oneRow;
- com_ptr<ID3D11ShaderResourceView> srv;
+ com_ptr<ID3D11Texture2D> crop,nextCrop,verification,oneRow;
+ com_ptr<ID3D11ShaderResourceView> srv,nextSrv;
+ com_ptr<ID3D11ComputeShader> compare;
+ com_ptr<ID3D11Buffer> flag,flagRead;
+ com_ptr<ID3D11UnorderedAccessView> flagUav;
+ com_ptr<ID3D11Fence> comparisonFence;com_ptr<ID3D11DeviceContext4> context4;
+ Event fenceDone;UINT64 sequence=0;unsigned comparisons=0,equal=0;double comparisonWaitMs=0;
  com_ptr<ID3D11VertexShader> vs;com_ptr<ID3D11PixelShader> ps;
  com_ptr<ID3D11Buffer> cb;com_ptr<ID3D11SamplerState> sampler;
  com_ptr<ID3D11Query> disjoint,begin,end;
@@ -126,6 +140,17 @@ struct Gpu {
   check_hresult(f->CreateSwapChainForComposition(dev.get(),&s,nullptr,swap.put()));
   D3D11_TEXTURE2D_DESC t{};t.Width=CW;t.Height=CH;t.MipLevels=t.ArraySize=1;t.Format=s.Format;t.SampleDesc.Count=1;t.Usage=D3D11_USAGE_DEFAULT;t.BindFlags=D3D11_BIND_SHADER_RESOURCE;
   check_hresult(dev->CreateTexture2D(&t,nullptr,crop.put()));check_hresult(dev->CreateShaderResourceView(crop.get(),nullptr,srv.put()));
+  check_hresult(dev->CreateTexture2D(&t,nullptr,nextCrop.put()));check_hresult(dev->CreateShaderResourceView(nextCrop.get(),nullptr,nextSrv.put()));
+  auto cs=compile(compare_shader,"cs","cs_5_0");check_hresult(dev->CreateComputeShader(cs->GetBufferPointer(),cs->GetBufferSize(),nullptr,compare.put()));
+  D3D11_BUFFER_DESC flagDesc{};flagDesc.ByteWidth=4;flagDesc.Usage=D3D11_USAGE_DEFAULT;flagDesc.BindFlags=D3D11_BIND_UNORDERED_ACCESS;flagDesc.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+  check_hresult(dev->CreateBuffer(&flagDesc,nullptr,flag.put()));
+  D3D11_UNORDERED_ACCESS_VIEW_DESC uv{};uv.Format=DXGI_FORMAT_R32_TYPELESS;uv.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;uv.Buffer.NumElements=1;uv.Buffer.Flags=D3D11_BUFFER_UAV_FLAG_RAW;
+  check_hresult(dev->CreateUnorderedAccessView(flag.get(),&uv,flagUav.put()));
+  flagDesc.Usage=D3D11_USAGE_STAGING;flagDesc.BindFlags=0;flagDesc.MiscFlags=0;flagDesc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+  check_hresult(dev->CreateBuffer(&flagDesc,nullptr,flagRead.put()));
+  auto d5=dev.as<ID3D11Device5>();context4=ctx.as<ID3D11DeviceContext4>();
+  check_hresult(d5->CreateFence(0,D3D11_FENCE_FLAG_NONE,__uuidof(ID3D11Fence),comparisonFence.put_void()));
+  if(!fenceDone.h)throw_last_error();
   // Only the consented synthetic QA variant retains its own rendered output for
   // a later numeric probe. The production shader path never has staging textures.
   if(verify){t.Width=W;t.Height=H;t.BindFlags=0;check_hresult(dev->CreateTexture2D(&t,nullptr,verification.put()));
@@ -144,13 +169,34 @@ struct Gpu {
   if(!pending)return;D3D11_QUERY_DATA_TIMESTAMP_DISJOINT d{};UINT64 a{},b{};
   if(ctx->GetData(disjoint.get(),&d,sizeof(d),D3D11_ASYNC_GETDATA_DONOTFLUSH)==S_OK&&ctx->GetData(begin.get(),&a,sizeof(a),D3D11_ASYNC_GETDATA_DONOTFLUSH)==S_OK&&ctx->GetData(end.get(),&b,sizeof(b),D3D11_ASYNC_GETDATA_DONOTFLUSH)==S_OK){pending=false;if(!d.Disjoint&&d.Frequency&&b>=a)lastGpuMs=1000.0*(b-a)/d.Frequency;}
  }
- void frame(Direct3D11CaptureFrame const& fr){
+ bool frame(Direct3D11CaptureFrame const& fr){
   auto access=fr.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
   com_ptr<ID3D11Texture2D> src;check_hresult(access->GetInterface(__uuidof(ID3D11Texture2D),src.put_void()));
   D3D11_TEXTURE2D_DESC t{};src->GetDesc(&t);
   if(sx<0||sy<0||t.Width<UINT(sx+X+W+PAD)||t.Height<UINT(sy+Y+H+PAD)||fr.ContentSize().Width!=sourceW||fr.ContentSize().Height!=sourceH)throw std::runtime_error("Synthetic capture size changed");
   D3D11_BOX box{UINT(sx+X-PAD),UINT(sy+Y-PAD),0,UINT(sx+X+W+PAD),UINT(sy+Y+H+PAD),1};
-  ctx->CopySubresourceRegion(crop.get(),0,0,0,0,src.get(),0,&box);have=true;
+  ctx->CopySubresourceRegion(nextCrop.get(),0,0,0,0,src.get(),0,&box);
+  if(have){
+   // WGC monitor dirty reports can include unchanged pixels. Compare on GPU;
+   // only a single boolean word crosses into CPU memory. Fence completion,
+   // never timer polling. The proof waits for comparison; product will coalesce
+   // asynchronously while the fence runs.
+   auto start=std::chrono::steady_clock::now();++comparisons;
+   UINT zero[4]{};ctx->ClearUnorderedAccessViewUint(flagUav.get(),zero);
+   ID3D11ShaderResourceView* inputs[2]={srv.get(),nextSrv.get()};auto u=flagUav.get();
+   ctx->CSSetShader(compare.get(),nullptr,0);ctx->CSSetShaderResources(0,2,inputs);ctx->CSSetUnorderedAccessViews(0,1,&u,nullptr);
+   ctx->Dispatch((CW+15)/16,(CH+15)/16,1);
+   ID3D11ShaderResourceView* nil[2]={};ID3D11UnorderedAccessView* no=nullptr;
+   ctx->CSSetShaderResources(0,2,nil);ctx->CSSetUnorderedAccessViews(0,1,&no,nullptr);ctx->CSSetShader(nullptr,nullptr,0);
+   ctx->CopyResource(flagRead.get(),flag.get());check_hresult(context4->Signal(comparisonFence.get(),++sequence));
+   check_hresult(comparisonFence->SetEventOnCompletion(sequence,fenceDone.h));ctx->Flush();
+   if(WaitForSingleObject(fenceDone.h,250)!=WAIT_OBJECT_0)throw std::runtime_error("GPU comparison fence timeout");
+   D3D11_MAPPED_SUBRESOURCE m{};check_hresult(ctx->Map(flagRead.get(),0,D3D11_MAP_READ,0,&m));
+   UINT changed=*static_cast<UINT const*>(m.pData);ctx->Unmap(flagRead.get(),0);
+   comparisonWaitMs+=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+   if(!changed){++equal;return false;}
+  }
+  std::swap(crop,nextCrop);std::swap(srv,nextSrv);have=true;return true;
  }
  void draw(float shift,float optical){
   if(!have)return;
@@ -218,7 +264,7 @@ struct Capture {
    if(latest)latest.Close();latest=f;
   }
   if(!latest)return;
-  if(changed){gpu.frame(latest);latest.Close();gpu.draw(shift,optical);++presents;}
+  if(changed){bool different=gpu.frame(latest);latest.Close();if(different){gpu.draw(shift,optical);++presents;}else ++skipped;}
   else {latest.Close();++skipped;}
  }
  void mode(float s,float o){shift=s;optical=o;if(gpu.have){gpu.draw(s,o);++presents;}}
@@ -295,11 +341,11 @@ int wmain(int argc,wchar_t** argv){
    out<<"# rim_stripe_unrefracted="<<stripeBase<<" refracted="<<stripeLens<<" shift="<<stripeLens-stripeBase<<"\n";
    // optical rim mode, still GPU-only
    // Observe unchanged input and a change deliberately outside the padded crop.
-   cap.wait(350);auto n=cap.presents;auto f=cap.frames;double c=cpu(GetCurrentProcess());auto start=GetTickCount64();
-   cap.wait(2000);out<<"# idle_ms="<<GetTickCount64()-start<<" frames="<<cap.frames-f<<" presents="<<cap.presents-n<<" process_cpu_ms="<<cpu(GetCurrentProcess())-c<<"\n";
+   cap.wait(350);auto n=cap.presents;auto f=cap.frames;auto compares=gpu.comparisons;auto equal=gpu.equal;auto wait=gpu.comparisonWaitMs;double c=cpu(GetCurrentProcess());auto start=GetTickCount64();
+   cap.wait(2000);out<<"# idle_ms="<<GetTickCount64()-start<<" frames="<<cap.frames-f<<" presents="<<cap.presents-n<<" process_cpu_ms="<<cpu(GetCurrentProcess())-c<<" compares="<<gpu.comparisons-compares<<" equal="<<gpu.equal-equal<<" compare_wait_ms="<<gpu.comparisonWaitMs-wait<<"\n";
    n=cap.presents;f=cap.frames;for(int i=0;i<6;i++){patch^=1;RECT r{8,8,24,24};InvalidateRect(src.h,&r,FALSE);UpdateWindow(src.h);cap.wait(120);}
    out<<"# outside_roi_frames="<<cap.frames-f<<" presents="<<cap.presents-n<<" skipped="<<cap.skipped<<" dirty="<<cap.dirty<<"\n";
-   cap.wait(150);out<<"# gpu_shader_ms="<<gpu.lastGpuMs<<"\n";
+   cap.wait(150);out<<"# gpu_shader_ms="<<gpu.lastGpuMs<<" comparisons="<<gpu.comparisons<<" equal="<<gpu.equal<<" compare_wait_ms="<<gpu.comparisonWaitMs<<"\n";
    ShowWindow(dst.h,SW_HIDE); // capture session is closed immediately on leaving scope.
   }
   target.Root(nullptr);
