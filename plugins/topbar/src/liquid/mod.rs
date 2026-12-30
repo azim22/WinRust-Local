@@ -39,6 +39,7 @@ pub(crate) enum Mat {
 }
 
 
+mod affinity;
 mod backdrop;
 mod optics;
 mod capture;

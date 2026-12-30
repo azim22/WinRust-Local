@@ -20,13 +20,13 @@ pub(super) struct Optics {
     #[cfg(target_env = "msvc")]
     handle: *mut c_void,
     #[cfg(target_env = "msvc")]
-    _leases: [super::capture::AffinityGuard;2],
+    _leases: [super::affinity::AffinityGuard;2],
 }
 impl Optics {
     pub(super) unsafe fn new(owner: HWND, companion: HWND, rect: &RECT, radius:i32, clarity:u8) -> Option<Self> {
         #[cfg(target_env = "msvc")] {
             // Only our own dock and compositor companion are excluded, before capture.
-            let leases=[super::capture::AffinityGuard::new(owner)?,super::capture::AffinityGuard::new(companion)?];
+            let leases=[super::affinity::AffinityGuard::new(owner)?,super::affinity::AffinityGuard::new(companion)?];
             let h=wr_optics_start(owner,companion,rect,radius,i32::from(clarity),NOTIFY);
             if h.is_null(){return None;}
             super::capture::note("optical capture started");
