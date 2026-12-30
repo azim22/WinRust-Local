@@ -1,5 +1,6 @@
 use crate::accent::swatches;
 use crate::Glass;
+use crate::materials::{panel_material, PanelRole};
 use rust_glass::prelude::*;
 use winrust_common::style as st;
 
@@ -9,7 +10,7 @@ impl Glass {
         let screen = ctx.screen;
         // the sidebar
         let side = rect(16.0, 16.0, 200.0, screen.height() - 32.0);
-        Panel::new("side", side).padding(14.0).show(ctx, |ui| {
+        Panel::new("side", side).corner(24.0).material(panel_material(ctx, PanelRole::Navigation)).padding(14.0).show(ctx, |ui| {
             ui.space(6.0);
             if let Some(id) = self.logo_id {
                 ui.image(id, vec2(54.0, 54.0), 0.0);
@@ -47,7 +48,7 @@ impl Glass {
         }
         let mut apps = self.apps.clone();
         let page = self.page;
-        Panel::new("main", content).padding(18.0).show(ctx, |ui| {
+        Panel::new("main", content).corner(26.0).material(panel_material(ctx, PanelRole::Content)).padding(18.0).show(ctx, |ui| {
             ScrollArea::new().show(ui, |ui| match page {
                 0 => {
                     section(ui, t!("Материал", "Material", ar: "الخامة", zh: "材质", es: "Material", tw: "材質", uk: "Матеріал"), |ui| {

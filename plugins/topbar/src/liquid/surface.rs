@@ -27,14 +27,14 @@ pub(crate) unsafe fn base(hwnd: HWND, bits: *mut u32, w: i32, h: i32, radius: i3
         };
         if !native { super::backdrop::forget(hwnd); }
         let tint = if mat == Mat::Panel { cfg.tint.max(65) } else { cfg.tint };
-        super::live::base_material(hwnd, frame, w, h, radius, tint, light, live, native, mat);
+        super::live::base_material(hwnd, frame, w, h, radius, tint, light, live, native, mat, cfg.clarity);
         return;
     }
     if mat == Mat::Bar && cfg.liquid && cfg.live_dock {
         let native = if cfg.native_glass { super::backdrop::prepare(hwnd, radius, cfg.clarity) } else {
             super::backdrop::forget(hwnd); false
         };
-        super::live::base_with_glass(hwnd, frame, w, h, radius, cfg.tint, light, live, native);
+        super::live::base_with_glass(hwnd, frame, w, h, radius, cfg.tint, light, live, native, cfg.clarity);
         return; // no desktop capture, no GPU readback and no background timer
     }
     if mat == Mat::Bar { super::backdrop::forget(hwnd); }

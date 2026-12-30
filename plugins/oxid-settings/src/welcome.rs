@@ -6,6 +6,7 @@
 //! of `st::GLASS_DEFAULT`.
 
 use super::*;
+use crate::materials::{panel_material, PanelRole};
 use rust_glass::context::HostCommand;
 
 /// The window the page opens in: room for every choice without scrolling.
@@ -53,7 +54,7 @@ impl Glass {
         let float = self.float;
         let was = size_of(self.cfg.dock);
         let mut size = was;
-        Panel::new("welcome", left).padding(18.0).show(ctx, |ui| {
+        Panel::new("welcome", left).corner(26.0).material(panel_material(ctx, PanelRole::Content)).padding(18.0).show(ctx, |ui| {
             ScrollArea::new().show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if let Some(id) = logo {
@@ -96,7 +97,7 @@ impl Glass {
         });
 
         let mut go = None; // Some(true): done, the window closes; Some(false): on to the settings
-        Panel::new("welcome-tips", right).padding(18.0).show(ctx, |ui| {
+        Panel::new("welcome-tips", right).corner(24.0).material(panel_material(ctx, PanelRole::Navigation)).padding(18.0).show(ctx, |ui| {
             ui.subheading(t!("Полезно знать", "Good to know", ar: "من المفيد معرفته", zh: "使用技巧", es: "Conviene saber", tw: "實用小提示", uk: "Корисно знати"));
             ui.space(6.0);
             let w = ui.available_width();

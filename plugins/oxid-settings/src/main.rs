@@ -17,10 +17,11 @@ use winrust_common::style::{self as st, GlassCfg};
 mod welcome; // the first-run page
 
 mod accent;
+mod materials; // optically rendered settings panels on the app's own scene
 mod preview;
 mod settings;
 
-use accent::{accent_color, hex, logo, read_accent, swatches, wallpaper, write_accent};
+use accent::{accent_color, logo, read_accent, swatches, wallpaper, write_accent};
 #[cfg(test)]
 use accent::{ACCENTS, accent_colorref, index_of};
 
@@ -147,7 +148,9 @@ impl App for Glass {
                 let uv = rect((1.0 - u) / 2.0, (1.0 - v) / 2.0, u, v);
                 ctx.background().image(s, 0.0, id, uv, Color::WHITE);
             }
-            None => ctx.background().gradient(screen.expand(64.0), 0.0, hex(0x2A7F8C), hex(0xD07A2C), vec2(0.5, 0.5)), // the ring's own teal and amber
+            // A static app-owned scene when wallpaper is unavailable; the curved panels
+            // refract these broad color transitions, not a desktop snapshot.
+            None => materials::fallback_scene(ctx, screen),
         }
 
         let before = (self.cfg, self.tint, self.clarity, self.appearance, self.round, self.font, self.icon, self.accent, self.search, self.fill, self.float);

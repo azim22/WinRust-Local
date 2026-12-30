@@ -42,31 +42,62 @@ pub(super) fn finish_span(px: &mut [u32], native: bool) {
     }
 }
 
-/// Signed distance to the rounded outline; the near-edge specular band is
-/// calculated only when the foreground buffer changes size, tint or theme.
-fn rim_distance(x: i32, y: i32, w: i32, h: i32, radius: i32) -> f32 {
+/// Distance and outward normal of the rounded surface, evaluated on the narrow
+/// glass edge only. This is independent material shading, not sampled refraction.
+fn rim_geometry(x: i32, y: i32, w: i32, h: i32, radius: i32) -> (f32, f32, f32) {
     let r = radius.clamp(0, w.min(h) / 2) as f32;
-    let qx = (x as f32 + 0.5 - w as f32 * 0.5).abs() - (w as f32 * 0.5 - r);
-    let qy = (y as f32 + 0.5 - h as f32 * 0.5).abs() - (h as f32 * 0.5 - r);
-    r - (qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0))
+    let (px, py) = (x as f32 + 0.5 - w as f32 * 0.5, y as f32 + 0.5 - h as f32 * 0.5);
+    let (qx, qy) = (px.abs() - (w as f32 * 0.5 - r), py.abs() - (h as f32 * 0.5 - r));
+    let (ox, oy) = (qx.max(0.0), qy.max(0.0));
+    let len = ox.hypot(oy);
+    let (nx, ny) = if len > 0.0001 {
+        (ox / len * px.signum(), oy / len * py.signum())
+    } else if qx > qy {
+        (px.signum(), 0.0)
+    } else {
+        (0.0, py.signum())
+    };
+    (r - (len + qx.max(qy).min(0.0)), nx, ny)
 }
 
-fn bevel(pixels: &mut [u32], w: i32, h: i32, r: i32, light: bool) {
-    let band = (h as f32 * 0.065).clamp(1.5, 4.0);
-    // The rim must continue across the partial-coverage corner pixels.
-    // Generate its unmasked colour first, then apply the same subpixel coverage
-    // as the tint. Interior pixels beyond the rim are unchanged.
+fn bevel(pixels: &mut [u32], w: i32, h: i32, r: i32, light: bool, clarity: u8, mat: Mat) {
+    let clear = f32::from(clarity.min(100)) / 100.0;
+    let r = r.clamp(0, w.min(h) / 2);
+    // The dock is shallow; a deeper bezel gives it a visible glass edge.
+    // Large panels use a smaller, restrained rim so their content stays legible.
+    let width = match mat {
+        Mat::Bar => (h as f32 * (0.095 + 0.035 * clear)).clamp(2.5, 7.0),
+        _ => (r as f32 * 0.27).clamp(2.0, 5.0),
+    }.min((w.min(h) as f32 * 0.22).max(0.5));
+    let edge = (width.ceil() as i32 + r + 1).min((w.min(h) + 1) / 2);
+    let mut paint = |x: i32, y: i32| {
+        let (depth, nx, ny) = rim_geometry(x, y, w, h, r);
+        if depth > width || depth < -0.71 { return; }
+        let p = &mut pixels[(y * w + x) as usize];
+        let t = (depth / width).clamp(0.0, 1.0);
+        // Local specular light from above-left follows the actual surface normal.
+        // A soft inset shoulder is separated from the fine edge reflection.
+        let facing = (-0.36 * nx - 0.93 * ny).clamp(-1.0, 1.0);
+        let highlight = facing.max(0.0);
+        let bounce = (-facing).max(0.0);
+        let profile = (1.0 - t) * (1.0 - t);
+        let fine = (1.0 - depth.max(0.0) / 1.45).clamp(0.0, 1.0);
+        let shoulder = 4.0 * t * (1.0 - t) * (1.0 - t);
+        let strength = 0.68 + 0.32 * clear;
+        let dark = if light { 0.20 } else { 0.12 };
+        *p = source_over(*p, [0, 0, 0], shoulder * (0.035 + dark * bounce));
+        *p = source_over(*p, [255, 255, 255], strength *
+            (profile * (0.07 + 0.30 * highlight) + fine * (0.06 + 0.23 * highlight + 0.08 * bounce)));
+    };
+    // No full-frame scan: only the bounding strips can intersect the rounded rim.
+    // Keep the two side passes disjoint when the window is unusually small.
     for y in 0..h {
-        for x in 0..w {
-            let depth = rim_distance(x,y,w,h,r);
-            if depth > band || depth < -0.71 { continue }
-            let p = &mut pixels[(y*w+x) as usize];
-            let top = 1.0 - y as f32 / h.max(1) as f32;
-            let falloff = (1.0 - depth / band).clamp(0.0, 1.0);
-            // Narrow directional reflection and a darker lower lip. The background is
-            // still live underneath; this is a specular contour, not optical refraction.
-            *p = source_over(*p, [255,255,255], falloff * (0.10 + 0.46 * top));
-            *p = source_over(*p, [0,0,0], falloff * (1.0-top) * if light {0.28} else {0.15});
+        if y < edge || y >= h - edge {
+            for x in 0..w { paint(x, y); }
+        } else {
+            let side = edge.min(w);
+            for x in 0..side { paint(x, y); }
+            for x in (w - side).max(side)..w { paint(x, y); }
         }
     }
 }
@@ -113,16 +144,16 @@ fn mask_native(px: &mut [u32], w: i32, h: i32, radius: i32) -> Vec<(i32,i32)> {
 
 #[cfg(test)]
 pub(super) fn base(hwnd: HWND, frame: &mut [u32], w: i32, h: i32, radius: i32, tint: u8, light: bool, live: bool) {
-    base_with_glass(hwnd,frame,w,h,radius,tint,light,live,false)
+    base_with_glass(hwnd,frame,w,h,radius,tint,light,live,false,35)
 }
 
-pub(super) fn base_with_glass(hwnd: HWND, frame: &mut [u32], w: i32, h: i32, radius: i32, tint: u8, light: bool, live: bool, compositor_glass: bool) {
-    base_material(hwnd,frame,w,h,radius,tint,light,live,compositor_glass,Mat::Bar)
+pub(super) fn base_with_glass(hwnd: HWND, frame: &mut [u32], w: i32, h: i32, radius: i32, tint: u8, light: bool, live: bool, compositor_glass: bool, clarity: u8) {
+    base_material(hwnd,frame,w,h,radius,tint,light,live,compositor_glass,Mat::Bar,clarity)
 }
 
-pub(super) fn base_material(hwnd: HWND, frame: &mut [u32], w: i32, h: i32, radius: i32, tint: u8, light: bool, live: bool, compositor_glass: bool, mat: Mat) {
+pub(super) fn base_material(hwnd: HWND, frame: &mut [u32], w: i32, h: i32, radius: i32, tint: u8, light: bool, live: bool, compositor_glass: bool, mat: Mat, clarity: u8) {
     let alpha = opacity(tint);
-    let key = Key { w, h, radius, mat: mat as u8, tint, light, native_alpha: alpha, compositor_glass, ..Key::default() };
+    let key = Key { w, h, radius, mat: mat as u8, tint, clarity: if compositor_glass { clarity } else { 0 }, light, native_alpha: alpha, compositor_glass, ..Key::default() };
     CACHE.with_borrow_mut(|c| {
         let id = hwnd as isize;
         if !c.contains_key(&id) {
@@ -140,7 +171,7 @@ pub(super) fn base_material(hwnd: HWND, frame: &mut [u32], w: i32, h: i32, radiu
             // or appearance, never by desktop movement.
             let mut bg = vec![0xFF00_0000 | flat(mat, light); frame.len()];
             bg.iter_mut().for_each(|p| *p = scale_alpha(*p, alpha));
-            if compositor_glass { bevel(&mut bg, w, h, radius, light); }
+            if compositor_glass { bevel(&mut bg, w, h, radius, light, clarity, mat); }
             e.spans = mask_native(&mut bg, w, h, radius);
             e.baked = bg;
             e.key = key;
@@ -208,7 +239,7 @@ mod tests {
         let mut plain = vec![0; (w*h) as usize];
         let mut glass = plain.clone();
         base(100 as HWND, &mut plain, w,h,r,35,false,true);
-        base_with_glass(101 as HWND, &mut glass,w,h,r,35,false,true,true);
+        base_with_glass(101 as HWND, &mut glass,w,h,r,35,false,true,true,35);
         assert_eq!(glass[(h/2*w+w/2) as usize],plain[(h/2*w+w/2) as usize]);
         assert_eq!(glass[0],plain[0]);
         assert!(glass[(w/2) as usize] > plain[(w/2) as usize]);
@@ -239,7 +270,7 @@ mod tests {
     fn specular_band_is_continuous_at_fractional_corner_coverage() {
         let (w,h,r)=(100,44,18);
         let mut unmasked=vec![0x80402010;(w*h) as usize];
-        bevel(&mut unmasked,w,h,r,false);
+        bevel(&mut unmasked,w,h,r,false,35,Mat::Bar);
         let mut masked=unmasked.clone();
         mask_native(&mut masked,w,h,r);
         let mut partial=0;
