@@ -1,16 +1,20 @@
 //! Work in the signed-in user's own folders, done with that user's rights.
 use super::session::{session_donors, token_elevation, token_profile_dir};
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::OnceLock};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, HANDLE},
+    Foundation::{CloseHandle, GetLastError, ERROR_NO_TOKEN, HANDLE},
     Security::{ImpersonateLoggedOnUser, RevertToSelf, TOKEN_DUPLICATE, TOKEN_QUERY},
     System::{
         RemoteDesktop::{WTSGetActiveConsoleSessionId, WTSQueryUserToken},
-        Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION},
+        Threading::{GetCurrentProcess, GetCurrentThread, OpenProcess, OpenProcessToken, OpenThreadToken, PROCESS_QUERY_LIMITED_INFORMATION},
     },
 };
 
 struct Token(HANDLE);
+
+// SAFETY: a handle is the process's, any thread may use it
+unsafe impl Send for Token {}
+unsafe impl Sync for Token {}
 
 impl Drop for Token {
     fn drop(&mut self) {
@@ -54,6 +58,10 @@ pub fn user_profile() -> Option<PathBuf> {
 /// leads to a system folder: done with the installer's rights, the write or the delete would go through it. `f` starts no
 /// threads (they would have the full rights again). None: nobody is signed in, `f` was not run.
 pub fn as_user<T>(f: impl FnOnce() -> T) -> Option<T> {
+    with_token(&user_token()?, f)
+}
+
+fn with_token<T>(tok: &Token, f: impl FnOnce() -> T) -> Option<T> {
     struct Back;
     impl Drop for Back {
         fn drop(&mut self) {
@@ -62,7 +70,6 @@ pub fn as_user<T>(f: impl FnOnce() -> T) -> Option<T> {
             }
         }
     }
-    let tok = user_token()?;
     if unsafe { ImpersonateLoggedOnUser(tok.0) } == 0 {
         return None;
     }
@@ -70,10 +77,46 @@ pub fn as_user<T>(f: impl FnOnce() -> T) -> Option<T> {
     Some(f())
 }
 
+/// `as_user` for a program that may also run with normal rights: those are the user's already. None: elevated and nobody is
+/// signed in, `f` was not run. Files only, no COM in `f`: under the user's token COM may take a class from their HKCU, and
+/// that DLL would be loaded into the elevated process.
+pub fn with_user_rights<T>(f: impl FnOnce() -> T) -> Option<T> {
+    // Respect an existing verified borrowed token. Never end an outer impersonation scope.
+    let mut tok = std::ptr::null_mut();
+    unsafe {
+        if OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut tok) != 0 {
+            return (token_elevation(Token(tok).0) == Some(false)).then(f);
+        }
+        if GetLastError() != ERROR_NO_TOKEN { return None; }
+    }
+    match process_token_elevation()? { true => with_kept_token(f), false => Some(f()) }
+}
+
+/// Query the process token rather than guessing at elevated status from a shell call.
+pub fn process_token_elevation() -> Option<bool> {
+    unsafe {
+        let mut token = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 { return None; }
+        token_elevation(Token(token).0)
+    }
+}
+
+/// Looking for the token takes milliseconds, and the bar may write a hundred files in a row: a normal one is kept for good
+/// (the program ends with the session). An elevated or unverified token is refused; the real desktop may still be starting.
+fn with_kept_token<T>(f: impl FnOnce() -> T) -> Option<T> {
+    static KEPT: OnceLock<Token> = OnceLock::new();
+    if let Some(tok) = KEPT.get() {
+        return with_token(tok, f);
+    }
+    let tok = user_token()?;
+    if token_elevation(tok.0) != Some(false) { return None; }
+    with_token(KEPT.get_or_init(|| tok), f)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
+
 
     fn impersonating() -> bool {
         let mut tok = std::ptr::null_mut();
@@ -85,6 +128,16 @@ mod tests {
     }
 
     #[test]
+    fn an_elevated_program_drops_its_rights_and_a_normal_one_just_runs() {
+        let elevated = process_token_elevation().expect("process token elevation");
+        match with_user_rights(impersonating) {
+            Some(borrowed) => assert_eq!(borrowed, elevated),
+            None => assert!(elevated, "only an elevated program without a desktop may refuse"),
+        }
+        assert!(!impersonating());
+    }
+
+    #[test]
     fn the_users_rights_last_only_for_the_call() {
         // a build server may have no desktop: then nothing runs
         if let Some(profile) = user_profile() {
@@ -92,6 +145,10 @@ mod tests {
             assert_eq!(as_user(|| (impersonating(), profile.read_dir().is_ok())), Some((true, true)));
         }
         assert!(!impersonating());
+        for _ in 0..2 {
+            assert_ne!(with_kept_token(impersonating), Some(false), "the kept token works again");
+            assert!(!impersonating());
+        }
         let _ = std::panic::catch_unwind(|| as_user(|| panic!("in the middle")));
         assert!(!impersonating(), "after a panic too");
     }

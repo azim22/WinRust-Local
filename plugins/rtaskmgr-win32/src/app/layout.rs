@@ -237,7 +237,7 @@ impl App {
                             lay.perf_content_h, ui.scroll, max_scroll, lay.perf_last_bottom
                         );
                     }
-                    let _ = std::fs::write(path, t);
+                    let _ = winrust_common::user_fs::write(path, t);
                 }
             }
             EndPaint(hwnd, &ps);

@@ -77,6 +77,7 @@ mod agent; // Claude Code's hooks, shown in the island
 mod island; // the Dynamic Island: a collapsible pill / notch at the top of the screen
 mod thumbs;
 mod fit;
+mod elevate; // "Run as administrator" through a normal-rights copy, so that UAC asks
 mod preview_material;
 mod wmi;
 mod grouping; // which windows share one taskbar button
@@ -220,6 +221,7 @@ const WINX_KEYS: [&str; 21] = ["b", "f", "o", "v", "y", "m", "w", "k", "g", "i",
 fn main() {
     winrust_common::launch::trust_env();
     winrust_common::crash::log_panics("topbar");
+    if elevate::run_child() { return; }
     if std::env::args().len() == 1 && winrust_common::launch::leave_job() {
         return; // the bar of an account without admin rights, from its logon task
     }

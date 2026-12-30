@@ -76,8 +76,8 @@ pub(super) unsafe fn reset_section(h: HWND, s: usize) {
         }
         // the Bar menu section: its order, lock and hints, nothing else
         9 => {
-            _ = std::fs::remove_file(crate::barmenu::file());
-            _ = std::fs::remove_file(crate::arrange::lock_file());
+            _ = winrust_common::user_fs::remove_file(crate::barmenu::file());
+            _ = winrust_common::user_fs::remove_file(crate::arrange::lock_file());
             crate::arrange::LOCK.store(0xFF, Relaxed);
             off!(Opt::NoMenuHints);
         }
@@ -104,8 +104,8 @@ pub(super) unsafe fn reset_everything() {
     crate::set_power_shown(true);
     crate::set_stick(false);
     crate::tiler::stop();
-    _ = std::fs::remove_file(crate::barmenu::file()); // the menu's order and the lock go back to their own defaults too
-    _ = std::fs::remove_file(crate::arrange::lock_file());
+    _ = winrust_common::user_fs::remove_file(crate::barmenu::file()); // the menu's order and the lock go back to their own defaults too
+    _ = winrust_common::user_fs::remove_file(crate::arrange::lock_file());
     crate::arrange::LOCK.store(0xFF, Relaxed);
     second::set_enabled(true);
     second::invalidate();

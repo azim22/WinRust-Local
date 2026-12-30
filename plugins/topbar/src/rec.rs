@@ -118,7 +118,7 @@ mod tests {
             let good = good.count();
             assert!(good >= 5, "{name}: quarter {q}: {good} of 9 points have the colour {want:?}");
         }
-        let _ = std::fs::remove_file(&path);
+        let _ = winrust_common::user_fs::remove_file(&path);
     }
 
     const QUARTERS: [[i32; 3]; 4] = [[0, 0, 255], [0, 255, 0], [255, 0, 0], [255, 255, 255]]; // BGR
@@ -146,7 +146,7 @@ mod tests {
                 out.finish().unwrap();
                 let film = mp4::play(&mf, &path, 5_000_000).unwrap();
                 let file = std::fs::read(&path).unwrap();
-                let _ = std::fs::remove_file(&path);
+                let _ = winrust_common::user_fs::remove_file(&path);
                 let header = file.windows(4).rposition(|b| b == b"avcC").unwrap() + 4;
                 assert_eq!(file[header + 1], 77, "the encoder must take the Main profile (#2391)");
                 assert_eq!((film.size, film.frames), ((w, h), 30));
@@ -199,7 +199,7 @@ mod tests {
             let _ = CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
             let film = mp4::play(&mp4::Mf::load().unwrap(), &path, 0).unwrap();
             println!("{name}, computer {computer}: {} ms, {} sound frames up to {}", film.end / 10_000, film.sound, film.peak);
-            let _ = std::fs::remove_file(&path);
+            let _ = winrust_common::user_fs::remove_file(&path);
             assert_eq!(result, Ok(None));
             assert!((film.sound as f32 / 48_000.0 - film.end as f32 / 1e7).abs() < 0.3, "sound as long as the picture");
             film.peak
@@ -268,7 +268,7 @@ mod tests {
             let _ = CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
             let film = mp4::play(&mp4::Mf::load().unwrap(), &path, 0).unwrap();
             println!("paused at {} ms: {} pictures, ends at {} ms, {} sound frames", held / 10_000, film.frames, film.end / 10_000, film.sound);
-            let _ = std::fs::remove_file(&path);
+            let _ = winrust_common::user_fs::remove_file(&path);
             assert_eq!(result, Ok(None));
             assert!((film.end as f32 / 1e7 - 2.0).abs() < 0.2, "two seconds without the pause");
             assert!((film.sound as f32 / 48_000.0 - 2.0).abs() < 0.3, "sound as long as the picture");
@@ -295,7 +295,7 @@ mod tests {
             let _ = CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
             let film = mp4::play(&mp4::Mf::load().unwrap(), &path, 0).unwrap();
             println!("screen {w}x{h}: {} pictures in {} ms, on the graphics card: {}, {result:?}", film.frames, film.end / 10_000, ON_GPU.load(Relaxed));
-            let _ = std::fs::remove_file(&path);
+            let _ = winrust_common::user_fs::remove_file(&path);
             assert!(ON_GPU.load(Relaxed), "GDI was used (is the computer locked?)");
             assert!(film.frames >= 108, "{} pictures in 4 s", film.frames);
         }

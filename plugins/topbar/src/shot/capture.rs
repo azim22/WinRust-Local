@@ -119,7 +119,7 @@ pub(crate) unsafe fn save_bitmap(bmp: HBITMAP, app: &str, file: bool) -> Option<
     let mut sent = false;
     if disk || upload {
         let dir = if disk { folder(&c) } else { std::env::temp_dir() };
-        let _ = std::fs::create_dir_all(&dir);
+        let _ = winrust_common::user_fs::create_dir_all(&dir);
         // a series within one second must not overwrite itself
         let path = (1..).map(|n| dir.join(if n == 1 { format!("{stem}.{ext}") } else { format!("{stem} ({n}).{ext}") })).find(|p| !p.exists()).unwrap_or_default();
         if encode(bmp, &path, ext) {
@@ -130,7 +130,7 @@ pub(crate) unsafe fn save_bitmap(bmp: HBITMAP, app: &str, file: bool) -> Option<
             if disk {
                 saved = path.to_string_lossy().into_owned();
             } else {
-                let _ = std::fs::remove_file(&path);
+                let _ = winrust_common::user_fs::remove_file(&path);
             }
         }
     }
@@ -165,7 +165,12 @@ pub(crate) unsafe fn copy_bitmap(bmp: HBITMAP) -> bool {
     ok
 }
 
+/// Writes the picture to `path`, with the user's rights only: the folder may be anywhere they chose.
 pub(crate) unsafe fn encode(bmp: HBITMAP, path: &std::path::Path, ext: &str) -> bool {
+    winrust_common::user_fs::write_by(path, |p| encode_to(bmp, p, ext))
+}
+
+unsafe fn encode_to(bmp: HBITMAP, path: &std::path::Path, ext: &str) -> bool {
     use windows_sys::Win32::Graphics::GdiPlus::{EncoderParameter, EncoderParameters, GdipCreateBitmapFromHBITMAP, GdipDisposeImage, GdipSaveImageToFile, GpBitmap, GpImage};
     if ext == "webp" {
         return webp(bmp, path);
@@ -207,4 +212,27 @@ unsafe fn webp(bmp: HBITMAP, path: &std::path::Path) -> bool {
     let rgb: Vec<u8> = px.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect();
     let Ok(file) = std::fs::File::create(path) else { return false };
     lines == h && image_webp::WebPEncoder::new(std::io::BufWriter::new(file)).encode(&rgb, w as u32, h as u32, image_webp::ColorType::Rgb8).is_ok()
+}
+
+#[cfg(test)]
+#[test]
+fn a_picture_is_written_in_every_format_and_replaces_the_old_one() {
+    use windows_sys::Win32::Graphics::{Gdi::CreateBitmap, GdiPlus::{GdiplusShutdown, GdiplusStartup, GdiplusStartupInput}};
+    let dir = std::env::temp_dir().join(format!("winrust-shot-{}", std::process::id()));
+    winrust_common::user_fs::create_dir_all(&dir).unwrap();
+    unsafe {
+        let (mut token, input) = (0, GdiplusStartupInput { GdiplusVersion: 1, ..zeroed() });
+        assert_eq!(GdiplusStartup(&mut token, &input, null_mut()), 0);
+        let bmp = CreateBitmap(4, 4, 1, 32, [0xFF20_40FFu32; 16].as_ptr().cast());
+        for (ext, start) in [("png", &b"\x89PNG"[..]), ("jpg", b"\xFF\xD8\xFF"), ("webp", b"RIFF")] {
+            let f = dir.join(format!("a.{ext}"));
+            winrust_common::user_fs::write(&f, "old").unwrap();
+            assert!(encode(bmp, &f, ext), "{ext}");
+            assert!(std::fs::read(&f).unwrap().starts_with(start), "{ext}");
+        }
+        DeleteObject(bmp as _);
+        GdiplusShutdown(token);
+    }
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3, "nothing is left beside them");
+    std::fs::remove_dir_all(dir).unwrap();
 }

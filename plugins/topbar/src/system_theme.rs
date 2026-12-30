@@ -39,8 +39,7 @@ fn decode_backup(text: &str) -> Option<Option<u32>> {
 
 fn save_backup(orig: Option<u32>) -> bool {
     let file = backup_file();
-    let tmp = file.with_extension("tmp");
-    std::fs::write(&tmp, encode_backup(orig)).is_ok() && std::fs::rename(&tmp, &file).is_ok()
+    winrust_common::user_fs::write_atomic(&file, encode_backup(orig)).is_ok()
 }
 
 pub(crate) fn broadcast_theme_change() {
@@ -80,7 +79,7 @@ pub(crate) fn sync() {
     }
     if !i18n::reg::set_dword(PERSONALIZE, KEY, want) {
         if created_backup {
-            let _ = std::fs::remove_file(backup_file());
+            let _ = winrust_common::user_fs::remove_file(backup_file());
         }
         return;
     }
@@ -95,7 +94,7 @@ pub(crate) fn restore() {
         return;
     };
     let Some(orig) = decode_backup(&text) else {
-        let _ = std::fs::remove_file(&path);
+        let _ = winrust_common::user_fs::remove_file(&path);
         return;
     };
     let current = i18n::reg::get_dword(PERSONALIZE, KEY);
@@ -109,7 +108,7 @@ pub(crate) fn restore() {
         }
         broadcast_theme_change();
     }
-    let _ = std::fs::remove_file(&path);
+    let _ = winrust_common::user_fs::remove_file(&path);
 }
 
 #[cfg(test)]

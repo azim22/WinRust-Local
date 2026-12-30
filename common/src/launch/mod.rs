@@ -20,7 +20,7 @@ mod lnk;
 mod paths;
 mod session;
 
-pub use as_user::{as_user, user_profile};
+pub use as_user::{as_user, process_token_elevation, user_profile, with_user_rights};
 pub use env::{system_modules, trust_env};
 pub use job::leave_job;
 pub use lnk::shortcut_arguments;
@@ -259,6 +259,15 @@ pub fn executable_cmdline(exe: &Path, args: &str) -> bool {
         c.current_dir(d);
     }
     c.spawn().is_ok()
+}
+
+/// Launch a verified helper using a normal session token, with no privileged fallback.
+pub fn request_uac_helper(exe: &Path, args: &str) -> bool {
+    match process_token_elevation() {
+        Some(false) => executable_cmdline(exe, args),
+        Some(true) => as_session_user(&format!("{} {args}", quoted_arg(&exe.to_string_lossy())), exe_dir(exe).as_deref()),
+        None => false,
+    }
 }
 
 /// This process really has admin rights: the Administrators group is on. The "basic user" token says it is elevated too
