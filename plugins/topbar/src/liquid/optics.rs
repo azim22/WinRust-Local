@@ -61,3 +61,17 @@ impl Drop for Optics {
         }
     }
 }
+
+#[cfg(all(test, target_env = "msvc"))]
+mod shader_tests {
+    unsafe extern "C" { fn wr_optics_shader_test(output: *mut u32) -> i32; }
+    #[test]
+    fn shipping_shader_bends_a_synthetic_edge_and_keeps_rounded_coverage() {
+        let mut report = [0u32; 3];
+        assert_ne!(unsafe { wr_optics_shader_test(report.as_mut_ptr()) },0, "WARP shader render failed");
+        eprintln!("Optical shader synthetic edge displacement: {} px; corner alpha {}; centre alpha {}",report[0],report[1],report[2]);
+        assert!((6..=14).contains(&report[0]),"edge bend not visible or excessive: {report:?}");
+        assert_eq!(report[1],0);
+        assert_eq!(report[2],255);
+    }
+}

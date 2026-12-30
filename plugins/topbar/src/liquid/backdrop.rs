@@ -17,6 +17,16 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 
 const SUBCLASS: usize = 0x5752_474C;
+// Diagnostic state is only a boolean on our own companion HWND. It is set
+// after the Composition brush and opacity succeed, not when capture starts.
+const OPTICAL_READY_PROP: &[u16] = &[87,105,110,82,117,115,116,79,112,116,105,99,97,108,82,101,97,100,121,0]; // WinRustOpticalReady
+unsafe fn mark_optical_ready(hwnd: HWND, active: bool) {
+    if active {
+        let _ = SetPropW(hwnd, OPTICAL_READY_PROP.as_ptr(), 1usize as _);
+    } else {
+        let _ = RemovePropW(hwnd, OPTICAL_READY_PROP.as_ptr());
+    }
+}
 struct Context { compositor: Compositor, _queue: Option<DispatcherQueueController> }
 struct Glass {
     hwnd: HWND,
@@ -108,6 +118,7 @@ impl Glass {
 
     unsafe fn stop_optics(&mut self) {
         KillTimer(self.hwnd,optics::DEBOUNCE);
+        mark_optical_ready(self.hwnd,false);
         self.optical.take();
         if self.optical_active {
             self.optical_active=false;
@@ -138,7 +149,7 @@ impl Glass {
                     self.visual.SetBrush(&brush)?;
                     self.visual.SetOpacity(1.0)
                 });
-                if result.is_ok(){self.optical_active=true;super::capture::note("optical composition ready");}else{self.optical_active=true;unsafe{self.stop_optics();}}
+                if result.is_ok(){self.optical_active=true;unsafe{mark_optical_ready(self.hwnd,true);}super::capture::note("optical composition ready");}else{self.optical_active=true;unsafe{self.stop_optics();}}
             }
             -1=>{eprintln!("optical dock worker stopped; retaining native blur");unsafe{self.stop_optics();}}
             _=>{}
@@ -269,4 +280,25 @@ pub(super) fn forget(hwnd: HWND) {
 pub(super) fn clear() {
     let ids = SURFACES.with_borrow(|m| m.keys().copied().collect::<Vec<_>>());
     for id in ids { forget(id as HWND); }
+}
+
+#[cfg(test)]
+mod optical_ready_tests {
+    use super::*;
+    #[test]
+    fn ready_marker_is_cleared_on_deactivation() {
+        unsafe {
+            let class = crate::wide("STATIC");
+            let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, class.as_ptr(), class.as_ptr(), WS_POPUP,
+                0,0,1,1,null_mut(),null_mut(),null_mut(),std::ptr::null());
+            assert!(!hwnd.is_null());
+            let guard = PendingWindow(hwnd);
+            assert!(GetPropW(hwnd, OPTICAL_READY_PROP.as_ptr()).is_null());
+            mark_optical_ready(hwnd,true);
+            assert_eq!(GetPropW(hwnd, OPTICAL_READY_PROP.as_ptr()) as usize,1);
+            mark_optical_ready(hwnd,false);
+            assert!(GetPropW(hwnd, OPTICAL_READY_PROP.as_ptr()).is_null());
+            drop(guard);
+        }
+    }
 }

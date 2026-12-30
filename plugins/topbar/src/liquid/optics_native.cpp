@@ -22,6 +22,7 @@
 #include <winrt/Windows.UI.Composition.Desktop.h>
 #include <algorithm>
 #include <array>
+#include <vector>
 #include <chrono>
 #include <atomic>
 #include <mutex>
@@ -60,8 +61,10 @@ float4 ps(VSOut input):SV_Target{
  float2 q=abs(p-halfsize)-halfsize+radius;
  float sd=length(max(q,0))+min(max(q.x,q.y),0)-radius;
  float cover=saturate(.5-sd);
- float rim=exp(-max(0,-sd)/clamp(shape.y*.045,2.5,10));
- float strength=clamp(shape.y*.14,6,24)*(0.45+0.55*clarity);
+ // Broad, visible optical shoulder, separate from the narrow specular rim.
+ // Bend remains bounded by the 32 px crop margin including the blur taps.
+ float rim=exp(-max(0,-sd)/clamp(shape.y*.20,6,18));
+ float strength=clamp(shape.y*.52,12,25)*(0.55+0.45*clarity);
  float2 bend=(p-halfsize)/max(halfsize,1)*rim*strength;
  float2 uv=(p+offset+bend)/texSize;
  float2 texel=(1+5*(1-clarity))/texSize;
@@ -69,7 +72,7 @@ float4 ps(VSOut input):SV_Target{
  rgb+=(scene.Sample(linearClamp,uv+texel*float2(2,0)).rgb+scene.Sample(linearClamp,uv-texel*float2(2,0)).rgb+
  scene.Sample(linearClamp,uv+texel*float2(0,2)).rgb+scene.Sample(linearClamp,uv-texel*float2(0,2)).rgb)*.1;
  // Keep the rim subtle; the Rust foreground retains its proven specular mask.
- rgb=lerp(rgb,1,.07*rim*(1-p.y/shape.y));
+ rgb=lerp(rgb,1,.07*exp(-max(0,-sd)/clamp(shape.y*.045,2.5,10))*(1-p.y/shape.y));
  return float4(rgb*cover,cover);
 })";
 static constexpr char compare_shader[]=R"(
@@ -329,4 +332,51 @@ extern "C" void wr_optics_stats(void* opaque,uint64_t* out) noexcept {
 }
 extern "C" void wr_optics_stop(void* opaque) noexcept {
  if(!opaque)return;std::unique_ptr<Handle> h(static_cast<Handle*>(opaque));SetEvent(h->s->stop.h);
+}
+
+// QA only: render the exact shipped HLSL on WARP into a synthetic black/white
+// texture. The Windows test runner needs no display, monitor capture or GPU.
+// Production capture uses hardware only and never reads back screen pixels.
+// The numeric outputs are the first bright row, corner alpha, centre alpha.
+extern "C" int wr_optics_shader_test(uint32_t* out) noexcept {
+ try {
+  if(!out)return 0;
+  constexpr UINT w=320,h=48,pad=32,cw=w+2*pad,ch=h+2*pad;
+  com_ptr<ID3D11Device> dev;com_ptr<ID3D11DeviceContext> ctx;
+  check_hresult(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,nullptr,0,D3D11_SDK_VERSION,dev.put(),nullptr,ctx.put()));
+  std::vector<uint32_t> data(cw*ch);
+  for(UINT y=0;y<ch;++y)for(UINT x=0;x<cw;++x)data[y*cw+x]=y<pad?0xff000000u:0xffffffffu;
+  D3D11_TEXTURE2D_DESC in{};in.Width=cw;in.Height=ch;in.MipLevels=in.ArraySize=1;in.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+  in.SampleDesc.Count=1;in.Usage=D3D11_USAGE_DEFAULT;in.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+  D3D11_SUBRESOURCE_DATA initial{data.data(),cw*4,0};
+  com_ptr<ID3D11Texture2D> source;check_hresult(dev->CreateTexture2D(&in,&initial,source.put()));
+  com_ptr<ID3D11ShaderResourceView> srv;check_hresult(dev->CreateShaderResourceView(source.get(),nullptr,srv.put()));
+  D3D11_TEXTURE2D_DESC dst=in;dst.Width=w;dst.Height=h;dst.BindFlags=D3D11_BIND_RENDER_TARGET;
+  com_ptr<ID3D11Texture2D> target;check_hresult(dev->CreateTexture2D(&dst,nullptr,target.put()));
+  com_ptr<ID3D11RenderTargetView> rtv;check_hresult(dev->CreateRenderTargetView(target.get(),nullptr,rtv.put()));
+  auto v=compile(shader,"vs","vs_5_0"),p=compile(shader,"ps","ps_5_0");
+  com_ptr<ID3D11VertexShader> vs;com_ptr<ID3D11PixelShader> ps;
+  check_hresult(dev->CreateVertexShader(v->GetBufferPointer(),v->GetBufferSize(),nullptr,vs.put()));
+  check_hresult(dev->CreatePixelShader(p->GetBufferPointer(),p->GetBufferSize(),nullptr,ps.put()));
+  D3D11_BUFFER_DESC b{};b.ByteWidth=32;b.Usage=D3D11_USAGE_DEFAULT;b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+  const float params[8]={float(w),float(h),float(cw),float(ch),float(pad),float(pad),24.f,.89f};
+  D3D11_SUBRESOURCE_DATA bd{params,0,0};com_ptr<ID3D11Buffer> cb;
+  check_hresult(dev->CreateBuffer(&b,&bd,cb.put()));
+  D3D11_SAMPLER_DESC sp{};sp.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;sp.AddressU=sp.AddressV=sp.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+  sp.MaxLOD=D3D11_FLOAT32_MAX;sp.ComparisonFunc=D3D11_COMPARISON_NEVER;
+  com_ptr<ID3D11SamplerState> sampler;check_hresult(dev->CreateSamplerState(&sp,sampler.put()));
+  auto t=rtv.get();auto c=cb.get();auto r=srv.get();auto samp=sampler.get();
+  float clear[4]={};ctx->ClearRenderTargetView(t,clear);ctx->OMSetRenderTargets(1,&t,nullptr);
+  D3D11_VIEWPORT vp{0,0,float(w),float(h),0,1};ctx->RSSetViewports(1,&vp);
+  ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);ctx->VSSetShader(vs.get(),nullptr,0);
+  ctx->PSSetShader(ps.get(),nullptr,0);ctx->PSSetConstantBuffers(0,1,&c);ctx->PSSetShaderResources(0,1,&r);ctx->PSSetSamplers(0,1,&samp);
+  ctx->Draw(3,0);ctx->OMSetRenderTargets(0,nullptr,nullptr);
+  dst.BindFlags=0;dst.Usage=D3D11_USAGE_STAGING;dst.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+  com_ptr<ID3D11Texture2D> read;check_hresult(dev->CreateTexture2D(&dst,nullptr,read.put()));ctx->CopyResource(read.get(),target.get());
+  D3D11_MAPPED_SUBRESOURCE m{};check_hresult(ctx->Map(read.get(),0,D3D11_MAP_READ,0,&m));
+  auto px=[&](UINT x,UINT y){return static_cast<uint8_t const*>(m.pData)+size_t(m.RowPitch)*y+4*x;};
+  out[0]=h;for(UINT y=0;y<h/2;++y)if(px(w/2,y)[2]>=128){out[0]=y;break;}
+  out[1]=px(0,0)[3];out[2]=px(w/2,h/2)[3];ctx->Unmap(read.get(),0);
+  return 1;
+ }catch(...){return 0;}
 }

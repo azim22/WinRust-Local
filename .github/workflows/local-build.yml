@@ -103,6 +103,10 @@ jobs:
           if ($LASTEXITCODE) { $failed += 'topbar density fit' }
           cargo test --locked --release -p topbar liquid::live::tests
           if ($LASTEXITCODE) { $failed += 'live dock composition' }
+          cargo test --locked --release -p topbar liquid::optics::shader_tests -- --nocapture
+          if ($LASTEXITCODE) { $failed += 'actual optical shader (synthetic WARP)' }
+          cargo test --locked --release -p topbar liquid::backdrop::optical_ready_tests
+          if ($LASTEXITCODE) { $failed += 'optical ready marker lifecycle' }
           cargo test --locked --release -p topbar liquid::liquid_tests
           if ($LASTEXITCODE) { $failed += 'legacy glass regression' }
           cargo test --locked --release -p winrust-common style::tests
