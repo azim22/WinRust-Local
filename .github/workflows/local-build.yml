@@ -14,6 +14,9 @@ jobs:
     timeout-minutes: 60
     env:
       RUSTUP_TOOLCHAIN: 1.95.0-x86_64-pc-windows-msvc
+      # Temporary rapid visual iterations on the one QA branch only.
+      # Manual dispatch always runs the full suite before promotion.
+      QA_MODE: ${{ github.event_name == 'push' && github.ref_name == 'qa/optical-security-20261230' && 'preview' || 'full' }}
     steps:
       - name: Checkout reviewed source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -29,21 +32,23 @@ jobs:
       - name: Verify fork trust policy
         run: python -X utf8 scripts/check-local-policy.py
       - name: Test local mod policy
+        if: env.QA_MODE == 'full'
         run: cargo test --locked -p winrust-common local_fork
       - name: Check optical dock and settings compilation
-        if: github.ref_name == 'qa/optical-dock-20261230' || github.ref_name == 'qa/optical-security-20261230'
+        if: env.QA_MODE == 'full' && (github.ref_name == 'qa/optical-dock-20261230' || github.ref_name == 'qa/optical-security-20261230')
         shell: pwsh
         run: |
           cargo check --locked -p topbar -p oxid-settings -p rtaskmgr-win32
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Test file rights using a real standard user
-        if: github.ref_name == 'qa/optical-security-20261230'
+        if: env.QA_MODE == 'full' && github.ref_name == 'qa/optical-security-20261230'
         shell: pwsh
         run: .\scripts\qa\Test-UserRights.ps1
       - name: Build signed-channel installer and components (unsigned binary)
         shell: powershell
         run: .\scripts\build-all.ps1
       - name: Verify update manifest and engine
+        if: env.QA_MODE == 'full'
         shell: pwsh
         run: cargo test --locked --test update-manifest --test update_engine
       - name: Record unsigned artifact and provenance
@@ -53,6 +58,8 @@ jobs:
           Copy-Item target/release/plugin-launcher.exe out/WinRust.exe
           $info = @{
             commit = (git rev-parse HEAD).Trim()
+            qa_mode = $env:QA_MODE
+            tests = $(if ($env:QA_MODE -eq 'preview') { 'deferred' } else { 'requested; check final workflow result' })
             version = ("v" + ((Get-Content Cargo.toml | Select-String '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value))
             sha256 = (Get-FileHash out/WinRust.exe -Algorithm SHA256).Hash.ToLower()
             rustc = (rustc -V)
@@ -80,7 +87,7 @@ jobs:
             Copy-Item -LiteralPath $src -Destination $dest
             @{ name = $name; sha256 = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLower(); size = (Get-Item -LiteralPath $dest).Length }
           }
-          $info = @{ commit=(git rev-parse HEAD).Trim(); version=(Get-Content out/build-info.json -Raw | ConvertFrom-Json).version; files=@($files) }
+          $info = @{ commit=(git rev-parse HEAD).Trim(); version=(Get-Content out/build-info.json -Raw | ConvertFrom-Json).version; qa_mode=$env:QA_MODE; files=@($files) }
           $info | ConvertTo-Json -Depth 5 | Set-Content qa-components/provenance.json -Encoding utf8
           $info | ConvertTo-Json -Depth 5
       - name: Upload standalone components for isolated testing
@@ -91,6 +98,7 @@ jobs:
           retention-days: 7
           if-no-files-found: error
       - name: Regression tests for standalone components
+        if: env.QA_MODE == 'full'
         shell: pwsh
         run: |
           $failed = @()
