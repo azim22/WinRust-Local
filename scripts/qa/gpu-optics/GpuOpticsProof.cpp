@@ -42,7 +42,7 @@ namespace abi=ABI::Windows::UI::Composition;
 namespace ad=ABI::Windows::UI::Composition::Desktop;
 constexpr int BW=640,BH=300,X=80,Y=72,W=480,H=156,PAD=32,CW=W+2*PAD,CH=H+2*PAD;
 static int phase=0,patch=0;
-static constexpr wchar_t SRC[]=L"WinRustGpuOpticsSynthetic",OUT[]=L"WinRustGpuOpticsOutput";
+static constexpr wchar_t SourceClass[]=L"WinRustGpuOpticsSynthetic",OutputClass[]=L"WinRustGpuOpticsOutput";
 struct Window { HWND h{}; ~Window(){if(h)DestroyWindow(h);} };
 struct Event { HANDLE h=CreateEventW(nullptr,FALSE,FALSE,nullptr); ~Event(){if(h)CloseHandle(h);} };
 static void fill(HDC d,RECT r,COLORREF c){auto b=CreateSolidBrush(c);FillRect(d,&r,b);DeleteObject(b);}
@@ -51,7 +51,7 @@ static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){
  if(m==WM_PAINT){
   PAINTSTRUCT ps{};auto d=BeginPaint(h,&ps);
   wchar_t name[80]{};GetClassNameW(h,name,80);
-  if(wcscmp(name,SRC)==0){
+  if(wcscmp(name,SourceClass)==0){
    fill(d,{0,0,BW/2,BH},phase?RGB(16,40,240):RGB(240,40,16));
    fill(d,{BW/2,0,BW,BH},phase?RGB(240,40,16):RGB(16,40,240));
    fill(d,{150,30,162,BH-30},RGB(12,240,12));
@@ -160,7 +160,7 @@ struct Capture {
  bool dirty=false;unsigned frames=0,skipped=0,presents=0;float shift=0,optical=0;
  Capture(Gpu& g,HWND own):gpu(g){
   DWORD pid{};GetWindowThreadProcessId(own,&pid);wchar_t name[80]{};GetClassNameW(own,name,80);
-  if(pid!=GetCurrentProcessId()||wcscmp(name,SRC)!=0||!signal->h)throw std::runtime_error("Not the synthetic source");
+  if(pid!=GetCurrentProcessId()||wcscmp(name,SourceClass)!=0||!signal->h)throw std::runtime_error("Not the synthetic source");
   auto factory=get_activation_factory<GraphicsCaptureItem,IGraphicsCaptureItemInterop>();GraphicsCaptureItem item{nullptr};
   check_hresult(factory->CreateForWindow(own,guid_of<IGraphicsCaptureItem>(),put_abi(item)));
   pool=Direct3D11CaptureFramePool::CreateFreeThreaded(gpu.runtime,DirectXPixelFormat::B8G8R8A8UIntNormalized,2,item.Size());
@@ -230,11 +230,11 @@ int wmain(int argc,wchar_t** argv){
   if(!GraphicsCaptureSession::IsSupported())throw std::runtime_error("WGC unsupported");
   DispatcherQueueOptions opt{sizeof(DispatcherQueueOptions),DQTYPE_THREAD_CURRENT,DQTAT_COM_STA};winrt::Windows::System::DispatcherQueueController queue{nullptr};
   check_hresult(CreateDispatcherQueueController(opt,reinterpret_cast<ABI::Windows::System::IDispatcherQueueController**>(put_abi(queue))));
-  const auto inst=GetModuleHandleW(nullptr);reg(inst,SRC);reg(inst,OUT);
+  const auto inst=GetModuleHandleW(nullptr);reg(inst,SourceClass);reg(inst,OutputClass);
   RECT work{};if(!SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0)||work.right-work.left<BW||work.bottom-work.top<BH)throw std::runtime_error("Insufficient synthetic fixture area");
   const int x=work.left+(work.right-work.left-BW)/2,y=work.top+(work.bottom-work.top-BH)/2;
-  Window src{CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOACTIVATE,SRC,L"Synthetic GPU test source",WS_POPUP,x,y,BW,BH,nullptr,nullptr,inst,nullptr)};
-  Window dst{CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_NOREDIRECTIONBITMAP,OUT,L"GPU optical proof",WS_POPUP,x+X,y+Y,W,H,nullptr,nullptr,inst,nullptr)};
+  Window src{CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOACTIVATE,SourceClass,L"Synthetic GPU test source",WS_POPUP,x,y,BW,BH,nullptr,nullptr,inst,nullptr)};
+  Window dst{CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_NOREDIRECTIONBITMAP,OutputClass,L"GPU optical proof",WS_POPUP,x+X,y+Y,W,H,nullptr,nullptr,inst,nullptr)};
   if(!src.h||!dst.h)throw_last_error();
   Gpu gpu;
   Compositor compositor;DesktopWindowTarget target{nullptr};
