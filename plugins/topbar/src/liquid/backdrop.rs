@@ -5,7 +5,7 @@ use super::*;
 use std::cell::Cell;
 use windows::core::{Error, Interface, Result};
 use windows::System::{DispatcherQueue, DispatcherQueueController};
-use windows::UI::Composition::{Compositor, CompositionRoundedRectangleGeometry, SpriteVisual, Desktop::DesktopWindowTarget};
+use windows::UI::Composition::{Compositor, CompositionBorderMode, CompositionRoundedRectangleGeometry, SpriteVisual, Desktop::DesktopWindowTarget};
 use windows::Win32::System::WinRT::{
     CreateDispatcherQueueController, DispatcherQueueOptions, DQTYPE_THREAD_CURRENT, DQTAT_COM_STA,
     RoInitialize, RO_INIT_SINGLETHREADED, Composition::ICompositorDesktopInterop,
@@ -86,6 +86,8 @@ impl Glass {
         let target = interop.CreateDesktopWindowTarget(windows::Win32::Foundation::HWND(h), true)?;
         let visual = c.compositor.CreateSpriteVisual()?;
         visual.SetBrush(&c.compositor.CreateHostBackdropBrush()?)?;
+        // Inherit defaults to an aliased clip on a desktop visual tree.
+        visual.SetBorderMode(CompositionBorderMode::Soft)?;
         visual.SetIsHitTestVisible(false)?;
         let geometry = c.compositor.CreateRoundedRectangleGeometry()?;
         visual.SetClip(&c.compositor.CreateGeometricClipWithGeometry(&geometry)?)?;
@@ -103,9 +105,13 @@ impl Glass {
         self.visual.SetSize(size)?;
         self.geometry.SetSize(size)?;
         self.geometry.SetCornerRadius(Vector2 { X: r as f32, Y: r as f32 })?;
-        // Win32 hit-test region follows the visible rounded material. The foreground
-        // is still responsible for every actual dock interaction.
-        let region = CreateRoundRectRgn(0,0,w+1,h+1,(2*r).max(1),(2*r).max(1));
+        // HRGN is integer-valued: if it follows the optical outline exactly it
+        // clips off the compositor's fractional coverage, producing a staircase.
+        // Reserve a two-pixel safety margin outside the visual's Soft clip. The
+        // foreground still handles input and the companion is non-activating.
+        const AA_MARGIN: i32 = 2;
+        let diameter = 2 * (r + AA_MARGIN);
+        let region = CreateRoundRectRgn(-AA_MARGIN,-AA_MARGIN,w+AA_MARGIN+1,h+AA_MARGIN+1,diameter,diameter);
         if !region.is_null() && SetWindowRgn(self.hwnd, region, 0) == 0 { DeleteObject(region); }
         self.size = (w,h,r);
         Ok(())

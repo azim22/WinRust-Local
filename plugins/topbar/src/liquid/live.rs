@@ -2,7 +2,7 @@
 //! current desktop every composition frame. The optional native backdrop adds real blur;
 //! a cached directional glass rim supplies the edge highlights without sampling pixels.
 use super::*;
-use super::capture::{CACHE, cut, flat};
+use super::capture::{CACHE, flat};
 use super::fade::Key;
 
 pub(crate) fn dock_live() -> bool {
@@ -51,13 +51,16 @@ fn rim_distance(x: i32, y: i32, w: i32, h: i32, radius: i32) -> f32 {
     r - (qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0))
 }
 
-fn bevel(pixels: &mut [u32], spans: &[(i32,i32)], w: i32, h: i32, r: i32, light: bool) {
+fn bevel(pixels: &mut [u32], w: i32, h: i32, r: i32, light: bool) {
     let band = (h as f32 * 0.065).clamp(1.5, 4.0);
-    for (y, &(a,b)) in spans.iter().enumerate() {
-        for x in a..b {
-            let depth = rim_distance(x,y as i32,w,h,r);
-            if depth > band || depth < 0.0 { continue }
-            let p = &mut pixels[y*w as usize+x as usize];
+    // The rim must continue across the partial-coverage corner pixels.
+    // Generate its unmasked colour first, then apply the same subpixel coverage
+    // as the tint. Interior pixels beyond the rim are unchanged.
+    for y in 0..h {
+        for x in 0..w {
+            let depth = rim_distance(x,y,w,h,r);
+            if depth > band || depth < -0.71 { continue }
+            let p = &mut pixels[(y*w+x) as usize];
             let top = 1.0 - y as f32 / h.max(1) as f32;
             let falloff = (1.0 - depth / band).clamp(0.0, 1.0);
             // Narrow directional reflection and a darker lower lip. The background is
@@ -66,6 +69,46 @@ fn bevel(pixels: &mut [u32], spans: &[(i32,i32)], w: i32, h: i32, r: i32, light:
             *p = source_over(*p, [0,0,0], falloff * (1.0-top) * if light {0.28} else {0.15});
         }
     }
+}
+
+/// 8x8 subpixel coverage for only the pixels that cross the circular boundary.
+/// Fully covered or empty pixels take the fast path. The mask multiplies every
+/// premultiplied channel including the existing alpha, never adds opacity.
+fn coverage(x: i32, y: i32, radius: i32) -> u8 {
+    let r = radius as f32;
+    let dx = x as f32 + 0.5 - r;
+    let dy = y as f32 + 0.5 - r;
+    let distance = dx.hypot(dy);
+    const HALF_DIAGONAL: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    if distance <= r - HALF_DIAGONAL { return 255 }
+    if distance >= r + HALF_DIAGONAL { return 0 }
+    let mut inside = 0u32;
+    for sy in 0..8 {
+        let dy = y as f32 + (sy as f32 + 0.5) / 8.0 - r;
+        for sx in 0..8 {
+            let dx = x as f32 + (sx as f32 + 0.5) / 8.0 - r;
+            inside += u32::from(dx*dx + dy*dy <= r*r);
+        }
+    }
+    ((inside*255+32)/64) as u8
+}
+fn mask_native(px: &mut [u32], w: i32, h: i32, radius: i32) -> Vec<(i32,i32)> {
+    let r = radius.clamp(0, w.min(h)/2);
+    let mut spans = vec![(0,w);h as usize];
+    if r == 0 { return spans }
+    for y in 0..h {
+        let cy = if y < r { y } else if y >= h-r { h-1-y } else { continue };
+        let mut first=r;
+        for x in 0..r {
+            let a=coverage(x,cy,r);
+            if a==255 { first=first.min(x);continue }
+            for i in [(y*w+x) as usize,(y*w+w-1-x) as usize] {
+                px[i]=scale_alpha(px[i],a);
+            }
+        }
+        spans[y as usize]=(first,w-first);
+    }
+    spans
 }
 
 #[cfg(test)]
@@ -92,9 +135,9 @@ pub(super) fn base_with_glass(hwnd: HWND, frame: &mut [u32], w: i32, h: i32, rad
             // A single small foreground buffer. Recalculating it is driven by geometry
             // or appearance, never by desktop movement.
             let mut bg = vec![0xFF00_0000 | flat(Mat::Bar, light); frame.len()];
-            e.spans = cut(&mut bg, w, h, radius);
             bg.iter_mut().for_each(|p| *p = scale_alpha(*p, alpha));
-            if compositor_glass { bevel(&mut bg, &e.spans, w, h, radius, light); }
+            if compositor_glass { bevel(&mut bg, w, h, radius, light); }
+            e.spans = mask_native(&mut bg, w, h, radius);
             e.baked = bg;
             e.key = key;
         }
@@ -168,6 +211,44 @@ mod tests {
         assert!(glass[(w/2) as usize] > glass[((h-1)*w+w/2) as usize]);
         assert!(glass.iter().all(|p| [0,8,16].iter().all(|&s| (p >> s & 255) <= p >> 24)));
         CACHE.with_borrow(|cache| { let e=&cache[&101]; assert!(e.key.compositor_glass && e.cap_px.is_empty() && e.asked.is_none()); });
+    }
+
+    #[test]
+    fn subpixel_mask_retains_underlying_alpha_and_mirrors_corners() {
+        for r in [5, 11, 18, 27] {
+            let (w,h)=(120,2*r+4);
+            let mut pixels=vec![0x80402010;(w*h) as usize];
+            let spans=mask_native(&mut pixels,w,h,r);
+            assert!(pixels.iter().any(|p| p>>24>0 && p>>24<128));
+            for y in 0..h { for x in 0..w {
+                let p=pixels[(y*w+x) as usize];
+                assert_eq!(p,pixels[(y*w+w-1-x) as usize]);
+                assert_eq!(p,pixels[((h-1-y)*w+x) as usize]);
+                assert!(p>>24<=128);
+                assert!([0,8,16].iter().all(|&s|(p>>s&255)<=p>>24));
+                if x>=spans[y as usize].0 && x<spans[y as usize].1 { assert_eq!(p,0x80402010); }
+            }}
+        }
+    }
+
+    #[test]
+    fn specular_band_is_continuous_at_fractional_corner_coverage() {
+        let (w,h,r)=(100,44,18);
+        let mut unmasked=vec![0x80402010;(w*h) as usize];
+        bevel(&mut unmasked,w,h,r,false);
+        let mut masked=unmasked.clone();
+        mask_native(&mut masked,w,h,r);
+        let mut partial=0;
+        for y in 0..r { for x in 0..r {
+            let a=coverage(x,y,r);
+            if a>0 && a<255 {
+                let k=(y*w+x) as usize;
+                assert_eq!(masked[k],scale_alpha(unmasked[k],a));
+                assert!(unmasked[k]>0x80402010);
+                partial+=1;
+            }
+        }}
+        assert!(partial>=r);
     }
 
     #[test]
