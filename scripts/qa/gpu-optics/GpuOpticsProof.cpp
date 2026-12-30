@@ -1,4 +1,4 @@
-// Isolated WGC/HLSL proof. Captures ONLY the synthetic HWND created here.
+// Isolated WGC/HLSL proof. Default captures ONLY the synthetic HWND; --monitor-consented is a separate authorized test.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -44,6 +44,16 @@ constexpr int BW=640,BH=300,X=80,Y=72,W=480,H=156,PAD=32,CW=W+2*PAD,CH=H+2*PAD;
 static int phase=0,patch=0;
 static constexpr wchar_t SourceClass[]=L"WinRustGpuOpticsSynthetic",OutputClass[]=L"WinRustGpuOpticsOutput";
 struct Window { HWND h{}; ~Window(){if(h)DestroyWindow(h);} };
+struct ExcludeOwnOutput {
+ HWND h{};explicit ExcludeOwnOutput(HWND own,bool enabled){
+  if(!enabled)return;
+  DWORD pid{};GetWindowThreadProcessId(own,&pid);wchar_t name[80]{};GetClassNameW(own,name,80);
+  if(pid!=GetCurrentProcessId()||wcscmp(name,OutputClass)!=0)throw std::runtime_error("Not the owned output window");
+  if(!SetWindowDisplayAffinity(own,WDA_EXCLUDEFROMCAPTURE))throw_last_error();
+  h=own;
+ }
+ ~ExcludeOwnOutput(){if(h)SetWindowDisplayAffinity(h,WDA_NONE);}
+};
 struct Event { HANDLE h=CreateEventW(nullptr,FALSE,FALSE,nullptr); ~Event(){if(h)CloseHandle(h);} };
 static void fill(HDC d,RECT r,COLORREF c){auto b=CreateSolidBrush(c);FillRect(d,&r,b);DeleteObject(b);}
 static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){
@@ -96,14 +106,15 @@ float4 ps(VSOut input):SV_Target{
 struct Gpu {
  com_ptr<ID3D11Device> dev;com_ptr<ID3D11DeviceContext> ctx;
  com_ptr<IDXGISwapChain1> swap;
- com_ptr<ID3D11Texture2D> crop;
+ com_ptr<ID3D11Texture2D> crop,verification,oneRow;
  com_ptr<ID3D11ShaderResourceView> srv;
  com_ptr<ID3D11VertexShader> vs;com_ptr<ID3D11PixelShader> ps;
  com_ptr<ID3D11Buffer> cb;com_ptr<ID3D11SamplerState> sampler;
  com_ptr<ID3D11Query> disjoint,begin,end;
  wgd::IDirect3DDevice runtime{nullptr};
  bool pending=false,have=false;double lastGpuMs=-1;
- Gpu(){
+ int sx=0,sy=0,sourceW=BW,sourceH=BH;
+ Gpu(bool verify){
   check_hresult(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,nullptr,0,D3D11_SDK_VERSION,dev.put(),nullptr,ctx.put()));
   if(auto mt=dev.try_as<ID3D11Multithread>())mt->SetMultithreadProtected(TRUE);
   auto dx=dev.as<IDXGIDevice>();com_ptr<::IInspectable> rt;
@@ -115,6 +126,10 @@ struct Gpu {
   check_hresult(f->CreateSwapChainForComposition(dev.get(),&s,nullptr,swap.put()));
   D3D11_TEXTURE2D_DESC t{};t.Width=CW;t.Height=CH;t.MipLevels=t.ArraySize=1;t.Format=s.Format;t.SampleDesc.Count=1;t.Usage=D3D11_USAGE_DEFAULT;t.BindFlags=D3D11_BIND_SHADER_RESOURCE;
   check_hresult(dev->CreateTexture2D(&t,nullptr,crop.put()));check_hresult(dev->CreateShaderResourceView(crop.get(),nullptr,srv.put()));
+  // Only the consented synthetic QA variant retains its own rendered output for
+  // a later numeric probe. The production shader path never has staging textures.
+  if(verify){t.Width=W;t.Height=H;t.BindFlags=0;check_hresult(dev->CreateTexture2D(&t,nullptr,verification.put()));
+   t.Height=1;t.Usage=D3D11_USAGE_STAGING;t.CPUAccessFlags=D3D11_CPU_ACCESS_READ;check_hresult(dev->CreateTexture2D(&t,nullptr,oneRow.put()));}
   auto v=compile(shader,"vs","vs_5_0"),p=compile(shader,"ps","ps_5_0");
   check_hresult(dev->CreateVertexShader(v->GetBufferPointer(),v->GetBufferSize(),nullptr,vs.put()));
   check_hresult(dev->CreatePixelShader(p->GetBufferPointer(),p->GetBufferSize(),nullptr,ps.put()));
@@ -133,8 +148,8 @@ struct Gpu {
   auto access=fr.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
   com_ptr<ID3D11Texture2D> src;check_hresult(access->GetInterface(__uuidof(ID3D11Texture2D),src.put_void()));
   D3D11_TEXTURE2D_DESC t{};src->GetDesc(&t);
-  if(t.Width<X+W+PAD||t.Height<Y+H+PAD||fr.ContentSize().Width!=BW||fr.ContentSize().Height!=BH)throw std::runtime_error("Synthetic capture size changed");
-  D3D11_BOX box{X-PAD,Y-PAD,0,X+W+PAD,Y+H+PAD,1};
+  if(sx<0||sy<0||t.Width<UINT(sx+X+W+PAD)||t.Height<UINT(sy+Y+H+PAD)||fr.ContentSize().Width!=sourceW||fr.ContentSize().Height!=sourceH)throw std::runtime_error("Synthetic capture size changed");
+  D3D11_BOX box{UINT(sx+X-PAD),UINT(sy+Y-PAD),0,UINT(sx+X+W+PAD),UINT(sy+Y+H+PAD),1};
   ctx->CopySubresourceRegion(crop.get(),0,0,0,0,src.get(),0,&box);have=true;
  }
  void draw(float shift,float optical){
@@ -151,18 +166,38 @@ struct Gpu {
   ctx->Draw(3,0);
   ID3D11ShaderResourceView* nil=nullptr;ctx->PSSetShaderResources(0,1,&nil);ctx->OMSetRenderTargets(0,nullptr,nullptr);
   if(measure){ctx->End(end.get());ctx->End(disjoint.get());pending=true;}
+  if(verification)ctx->CopyResource(verification.get(),back.get());
   check_hresult(swap->Present(1,0));
+ }
+ std::array<COLORREF,W> numericRow(int y){
+  if(!verification||y<0||y>=H)throw std::runtime_error("Synthetic verification unavailable");
+  D3D11_BOX b{0,UINT(y),0,W,UINT(y+1),1};ctx->CopySubresourceRegion(oneRow.get(),0,0,0,0,verification.get(),0,&b);
+  D3D11_MAPPED_SUBRESOURCE m{};check_hresult(ctx->Map(oneRow.get(),0,D3D11_MAP_READ,0,&m));
+  std::array<COLORREF,W> values{};auto p=static_cast<unsigned char const*>(m.pData);
+  for(int i=0;i<W;i++)values[i]=RGB(p[i*4+2],p[i*4+1],p[i*4]);
+  ctx->Unmap(oneRow.get(),0);return values;
  }
 };
 struct Capture {
  Gpu& gpu;std::shared_ptr<Event> signal=std::make_shared<Event>();
  Direct3D11CaptureFramePool pool{nullptr};GraphicsCaptureSession session{nullptr};event_token token{};
  bool dirty=false;unsigned frames=0,skipped=0,presents=0;float shift=0,optical=0;
- Capture(Gpu& g,HWND own):gpu(g){
+ Capture(Gpu& g,HWND own,bool monitor):gpu(g){
   DWORD pid{};GetWindowThreadProcessId(own,&pid);wchar_t name[80]{};GetClassNameW(own,name,80);
   if(pid!=GetCurrentProcessId()||wcscmp(name,SourceClass)!=0||!signal->h)throw std::runtime_error("Not the synthetic source");
   auto factory=get_activation_factory<GraphicsCaptureItem,IGraphicsCaptureItemInterop>();GraphicsCaptureItem item{nullptr};
-  check_hresult(factory->CreateForWindow(own,guid_of<IGraphicsCaptureItem>(),put_abi(item)));
+  if(monitor){
+   // The visible source owns the entire processed ROI. No images are read back
+   // from the capture texture; only fixed synthetic numerical samples below.
+   HMONITOR h=MonitorFromWindow(own,MONITOR_DEFAULTTONULL);
+   MONITORINFO mi{sizeof(mi)};RECT r{};
+   if(!h||!GetMonitorInfoW(h,&mi)||!GetWindowRect(own,&r))throw std::runtime_error("Fixture monitor unavailable");
+   gpu.sx=r.left-mi.rcMonitor.left;gpu.sy=r.top-mi.rcMonitor.top;
+   gpu.sourceW=mi.rcMonitor.right-mi.rcMonitor.left;gpu.sourceH=mi.rcMonitor.bottom-mi.rcMonitor.top;
+   if(gpu.sx<0||gpu.sy<0||gpu.sx+BW>gpu.sourceW||gpu.sy+BH>gpu.sourceH)throw std::runtime_error("Fixture crosses monitor");
+   check_hresult(factory->CreateForMonitor(h,guid_of<IGraphicsCaptureItem>(),put_abi(item)));
+   if(item.Size().Width!=gpu.sourceW||item.Size().Height!=gpu.sourceH)throw std::runtime_error("Monitor coordinate mismatch");
+  }else check_hresult(factory->CreateForWindow(own,guid_of<IGraphicsCaptureItem>(),put_abi(item)));
   pool=Direct3D11CaptureFramePool::CreateFreeThreaded(gpu.runtime,DirectXPixelFormat::B8G8R8A8UIntNormalized,2,item.Size());
   session=pool.CreateCaptureSession(item);
   using winrt::Windows::Foundation::Metadata::ApiInformation;
@@ -179,7 +214,7 @@ struct Capture {
   Direct3D11CaptureFrame latest{nullptr};bool changed=!gpu.have;
   while(auto f=pool.TryGetNextFrame()){
    ++frames;if(!dirty)changed=true;
-   else for(auto const& r:f.DirtyRegions())if(r.X<X+W+PAD&&r.Y<Y+H+PAD&&r.X+r.Width>X-PAD&&r.Y+r.Height>Y-PAD)changed=true;
+   else for(auto const& r:f.DirtyRegions())if(r.X<gpu.sx+X+W+PAD&&r.Y<gpu.sy+Y+H+PAD&&r.X+r.Width>gpu.sx+X-PAD&&r.Y+r.Height>gpu.sy+Y-PAD)changed=true;
    if(latest)latest.Close();latest=f;
   }
   if(!latest)return;
@@ -209,22 +244,23 @@ static COLORREF pixel(HWND source,HWND output,int x,int y){
  if(c==CLR_INVALID)throw std::runtime_error("Own synthetic sample unavailable");return c;
 }
 static int contrast(COLORREF c){return int(GetRValue(c))-int(GetBValue(c));}
-static int edge(HWND src,HWND dst,int x,int y){
+static int edge(HWND src,HWND dst,int x,int y,Gpu* verify){
  int sign=phase?-1:1;int left=sign*contrast(pixel(src,dst,x+120,y+Y-12)),right=sign*contrast(pixel(src,dst,x+520,y+Y-12));
  if(left<150||right>-150)throw std::runtime_error("Source reference mismatch");
- int e=-1,prev=0;
- for(int sx=200;sx<=440;sx+=2){int now=sign*contrast(pixel(src,dst,x+sx,y+Y+H/2));if(sx==200&&now<80)throw std::runtime_error("Output left mismatch");if(sx==440&&now>-80)throw std::runtime_error("Output right mismatch");if(sx>200&&prev>0&&now<=0&&e<0)e=sx;prev=now;}
+ int e=-1,prev=0;std::array<COLORREF,W> row{};if(verify){for(int sx=200;sx<=440;sx+=2){POINT p{x+sx,y+Y+H/2};if(WindowFromPoint(p)!=dst)throw std::runtime_error("Own output obscured");}row=verify->numericRow(H/2);}
+ for(int sx=200;sx<=440;sx+=2){int now=sign*contrast(verify?row[sx-X]:pixel(src,dst,x+sx,y+Y+H/2));if(sx==200&&now<80)throw std::runtime_error("Output left mismatch");if(sx==440&&now>-80)throw std::runtime_error("Output right mismatch");if(sx>200&&prev>0&&now<=0&&e<0)e=sx;prev=now;}
  if(e<0)throw std::runtime_error("No optical boundary");return e;
 }
-static int stripe(HWND src,HWND dst,int x,int y){
+static int stripe(HWND src,HWND dst,int x,int y,Gpu* verify){
+ std::array<COLORREF,W> row{};if(verify){for(int sx=138;sx<195;sx++){POINT p{x+sx,y+Y+3};if(WindowFromPoint(p)!=dst)throw std::runtime_error("Own output obscured");}row=verify->numericRow(3);}
  for(int sx=138;sx<195;sx++){
-  auto c=pixel(src,dst,x+sx,y+Y+3);
+  auto c=verify?row[sx-X]:pixel(src,dst,x+sx,y+Y+3);
   if(int(GetGValue(c))-std::max(int(GetRValue(c)),int(GetBValue(c)))>60)return sx;
  }
  throw std::runtime_error("No green stripe at lens rim");
 }
 int wmain(int argc,wchar_t** argv){
- if(argc!=2)return 2;std::filesystem::path output(argv[1]);if(std::filesystem::exists(output))return 3;std::ofstream out(output);if(!out)return 3;
+ bool monitor=argc==3&&wcscmp(argv[2],L"--monitor-consented")==0;if(argc!=2&&!monitor)return 2;std::filesystem::path output(argv[1]);if(std::filesystem::exists(output))return 3;std::ofstream out(output);if(!out)return 3;
  try{
   SetProcessDPIAware();init_apartment(apartment_type::single_threaded);
   if(!GraphicsCaptureSession::IsSupported())throw std::runtime_error("WGC unsupported");
@@ -236,26 +272,26 @@ int wmain(int argc,wchar_t** argv){
   Window src{CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOACTIVATE,SourceClass,L"Synthetic GPU test source",WS_POPUP,x,y,BW,BH,nullptr,nullptr,inst,nullptr)};
   Window dst{CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_NOREDIRECTIONBITMAP,OutputClass,L"GPU optical proof",WS_POPUP,x+X,y+Y,W,H,nullptr,nullptr,inst,nullptr)};
   if(!src.h||!dst.h)throw_last_error();
-  Gpu gpu;
+  Gpu gpu(monitor);
   Compositor compositor;DesktopWindowTarget target{nullptr};
   check_hresult(compositor.as<ad::ICompositorDesktopInterop>()->CreateDesktopWindowTarget(dst.h,true,reinterpret_cast<ad::IDesktopWindowTarget**>(put_abi(target))));
   ICompositionSurface surface{nullptr};check_hresult(compositor.as<abi::ICompositorInterop>()->CreateCompositionSurfaceForSwapChain(gpu.swap.get(),reinterpret_cast<abi::ICompositionSurface**>(put_abi(surface))));
   auto root=compositor.CreateSpriteVisual();root.Size(float2{float(W),float(H)});root.Brush(compositor.CreateSurfaceBrush(surface));target.Root(root);
   ShowWindow(src.h,SW_SHOWNOACTIVATE);UpdateWindow(src.h);
   SetWindowPos(dst.h,HWND_TOPMOST,x+X,y+Y,W,H,SWP_NOACTIVATE|SWP_SHOWWINDOW);
-  out<<"dirty_regions,mode,phase,crossing,frames,presents,shader_gpu_ms\n";
+  out<<"# source="<<(monitor?"authorized_monitor":"own_window")<<"\n";out<<"dirty_regions,mode,phase,crossing,frames,presents,shader_gpu_ms\n";
   std::array<double,3> means{};int stripeBase=0,stripeLens=0;
   {
-   Capture cap(gpu,src.h);cap.wait(700);if(!gpu.have)throw std::runtime_error("No WGC frame");
+   ExcludeOwnOutput exclude(dst.h,monitor);Capture cap(gpu,src.h,monitor);cap.wait(700);if(!gpu.have)throw std::runtime_error("No WGC frame");
    int mode=0;for(float shift:{0.0f,24.0f,-24.0f}){
     cap.mode(shift,0);
     for(int i=0;i<4;i++){
      phase=i%2;InvalidateRect(src.h,nullptr,FALSE);UpdateWindow(src.h);cap.wait(250);check_hresult(DwmFlush());
-     int e=edge(src.h,dst.h,x,y);means[mode]+=e/4.0;out<<cap.dirty<<','<<shift<<','<<phase<<','<<e<<','<<cap.frames<<','<<cap.presents<<','<<gpu.lastGpuMs<<"\n";out.flush();
+     int e=edge(src.h,dst.h,x,y,monitor?&gpu:nullptr);means[mode]+=e/4.0;out<<cap.dirty<<','<<shift<<','<<phase<<','<<e<<','<<cap.frames<<','<<cap.presents<<','<<gpu.lastGpuMs<<"\n";out.flush();
     }++mode;
    }
-   cap.mode(0,0);cap.wait(250);check_hresult(DwmFlush());stripeBase=stripe(src.h,dst.h,x,y);
-   cap.mode(0,1);cap.wait(250);check_hresult(DwmFlush());stripeLens=stripe(src.h,dst.h,x,y);
+   cap.mode(0,0);cap.wait(250);check_hresult(DwmFlush());stripeBase=stripe(src.h,dst.h,x,y,monitor?&gpu:nullptr);
+   cap.mode(0,1);cap.wait(250);check_hresult(DwmFlush());stripeLens=stripe(src.h,dst.h,x,y,monitor?&gpu:nullptr);
    out<<"# rim_stripe_unrefracted="<<stripeBase<<" refracted="<<stripeLens<<" shift="<<stripeLens-stripeBase<<"\n";
    // optical rim mode, still GPU-only
    // Observe unchanged input and a change deliberately outside the padded crop.

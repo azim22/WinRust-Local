@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   build:
-    if: github.ref_name != 'qa/gpu-optics-proof-20261230'
+    if: github.ref_name != 'qa/gpu-optics-proof-20261230' && github.ref_name != 'qa/gpu-monitor-proof-20261230'
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -105,7 +105,7 @@ jobs:
           if ($failed.Count) { throw ("Failed regression groups: " + ($failed -join ", ")) }
 
   gpu-optics-probe:
-    if: github.ref_name == 'qa/gpu-optics-proof-20261230'
+    if: github.ref_name == 'qa/gpu-optics-proof-20261230' || github.ref_name == 'qa/gpu-monitor-proof-20261230'
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -134,7 +134,7 @@ jobs:
             sha256 = (Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLower()
             source_sha256 = (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash.ToLower()
             size = (Get-Item -LiteralPath $out).Length
-            purpose = 'Synthetic HWND QA only; never installed or released'
+            purpose = 'Synthetic QA only; monitor mode requires explicit consent; never installed or released'
           } | ConvertTo-Json | Set-Content gpu-probe/provenance.json -Encoding utf8
           Get-Content gpu-probe/provenance.json
       - name: Upload QA proof, no release
