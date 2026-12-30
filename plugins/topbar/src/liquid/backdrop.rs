@@ -80,6 +80,7 @@ unsafe extern "system" fn companion_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
         WM_MOUSEACTIVATE => MA_NOACTIVATEANDEAT as LRESULT,
         WM_TIMER if wp == optics::DEBOUNCE => { KillTimer(hwnd,optics::DEBOUNCE); optics_event(hwnd,true); 0 }
         optics::NOTIFY => { optics_event(hwnd,false); 0 }
+        optics::QUERY_STATS => optics_stat(hwnd,wp),
         WM_ERASEBKGND => 1,
         WM_PAINT => {
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
@@ -134,7 +135,11 @@ impl Glass {
         let Some((at,radius,clarity))=self.optical_key else {return};
         let mut rect:RECT=std::mem::zeroed();
         if GetWindowRect(owner,&mut rect)==0 || [rect.left,rect.top,rect.right,rect.bottom]!=at ||
-            IsIconic(owner)!=0||super::tilt_fill::tilted(owner)||IsWindowVisible(self.hwnd)==0{return;}
+            IsIconic(owner)!=0||super::tilt_fill::tilted(owner)||IsWindowVisible(self.hwnd)==0{
+            // Let the next real geometry/visibility event schedule a fresh
+            // one-shot. Do not leave a consumed debounce key stuck forever.
+            self.optical_key=None;return;
+        }
         self.optical=Optics::new(owner,self.hwnd,&rect,radius,clarity);
         if self.optical.is_none(){eprintln!("optical dock unavailable; retaining native blur");}
     }
@@ -258,6 +263,16 @@ pub(crate) unsafe fn sync(hwnd: HWND) {
             if g.sync(hwnd).is_err() { *item = None; InvalidateRect(hwnd, std::ptr::null(), 0); }
         }
     });
+}
+// Diagnostic messages cannot change state and return only one numeric value.
+// A missing/hidden/fallback worker is reported as -1, never as an idle success.
+fn optics_stat(companion: HWND,index:usize)->LRESULT {
+    if index>=9{return -1;}
+    SURFACES.try_with(|m| {
+        let slots=m.try_borrow().ok()?;
+        let g=slots.values().filter_map(|slot|slot.as_ref()).find(|g|g.hwnd==companion && g.optical_active)?;
+        g.optical.as_ref()?.stat(index)
+    }).ok().flatten().unwrap_or(-1)
 }
 unsafe fn optics_event(companion:HWND,begin:bool){
     let Some(_guard)=enter() else{return;};

@@ -232,6 +232,7 @@ struct State {
  std::mutex mutex;com_ptr<IDXGISwapChain1> published;
  std::atomic<uint64_t> input{0},compares{0},presents{0},skipped{0};
  std::atomic<uint64_t> adapterLuid{0};std::atomic<bool> monitorMatched{false};
+ std::atomic<uint64_t> intervalTicks{0},cadenceChanges{0};std::atomic<bool> idleCadence{false};
  bool stopped() const {return WaitForSingleObject(stop.h,0)==WAIT_OBJECT_0;}
  bool visible() const {
   RECT actual{};return IsWindow(owner)&&IsWindowVisible(owner)&&!IsIconic(owner)&&
@@ -245,6 +246,52 @@ struct Session {
  ~Session(){try{if(pool)pool.FrameArrived(frameToken);if(item)item.Closed(closedToken);if(session)session.Close();if(pool)pool.Close();}catch(...){}}
 };
 struct Apartment {Apartment(){init_apartment(apartment_type::multi_threaded);}~Apartment(){uninit_apartment();}};
+// Limit compositor acquisition only while the *actual cropped pixels* stay
+// unchanged. This does not sleep the renderer or redraw periodically: the OS
+// still wakes the worker on frames, and a changed ROI immediately restores
+// the session's original cadence. First motion at idle can wait up to ~33ms
+// plus compositor scheduling. Unsupported controls retain the old behavior.
+struct Cadence {
+ using Clock=std::chrono::steady_clock;
+ using Span=winrt::Windows::Foundation::TimeSpan;
+ GraphicsCaptureSession session;State& state;
+ Span base{},idleRate{};bool enabled=false,idle=false;
+ Clock::time_point lastChange=Clock::now();
+ Cadence(GraphicsCaptureSession const& s,State& st):session(s),state(st){
+  using winrt::Windows::Foundation::Metadata::ApiInformation;
+  if(!ApiInformation::IsPropertyPresent(L"Windows.Graphics.Capture.GraphicsCaptureSession",L"MinUpdateInterval"))return;
+  try{
+   base=session.MinUpdateInterval();
+   idleRate=std::max(base,Span{333333}); // 33.33 ms / about 30 Hz
+   if(base.count()<0)return;
+   state.intervalTicks.store(uint64_t(base.count()));
+   enabled=idleRate>base;
+  }catch(...){enabled=false;}
+ }
+ void switchTo(bool wantIdle) {
+  if(!enabled||idle==wantIdle)return;
+  try{
+   session.MinUpdateInterval(wantIdle?idleRate:base);
+   const auto actual=session.MinUpdateInterval();
+   if(actual!=(wantIdle?idleRate:base))throw std::runtime_error("Capture cadence readback mismatch");
+   idle=wantIdle;state.intervalTicks.store(uint64_t(actual.count()));state.idleCadence.store(idle);++state.cadenceChanges;
+  }catch(...){
+   // Optional adaptation must not leave a throttled moving scene. Restore
+   // and verify the original interval, or let the caller fall back to native.
+   enabled=false;
+   // If the setter is unsupported and did not change the interval, the
+   // getter confirms the original rate without issuing a second setter.
+   if(session.MinUpdateInterval()!=base)session.MinUpdateInterval(base);
+   if(session.MinUpdateInterval()!=base)throw std::runtime_error("Capture cadence restore failed");
+   idle=false;state.intervalTicks.store(uint64_t(base.count()));state.idleCadence.store(false);
+  }
+ }
+ void unchanged(){
+  if(Clock::now()-lastChange>=std::chrono::milliseconds(350))switchTo(true);
+ }
+ void changed(){lastChange=Clock::now();switchTo(false);}
+};
+
 static void run(std::shared_ptr<State> s) noexcept {
  try {
   Apartment apartment;
@@ -273,6 +320,7 @@ static void run(std::shared_ptr<State> s) noexcept {
   cap.frameToken=cap.pool.FrameArrived([s](auto const&,auto const&){SetEvent(s->frame.h);});
   cap.closedToken=cap.item.Closed([s](auto const&,auto const&){s->sourceClosed.store(true);SetEvent(s->frame.h);});
   if(s->stopped())return;if(!s->visible())throw std::runtime_error("Dock moved or hidden");
+  Cadence cadence(cap.session,*s);
   cap.session.StartCapture();
   bool ready=false;int64_t priorTime=0;HANDLE handles[]={s->stop.h,s->frame.h};
   while(!s->stopped()){
@@ -291,12 +339,12 @@ static void run(std::shared_ptr<State> s) noexcept {
    // If more than one frame arrived, reconcile the newest full ROI so lost
    // intermediary dirty metadata cannot hide a changed pixel.
    if(drained>1)changed=true;
-   if(!changed){++s->skipped;latest.Close();continue;}
+   if(!changed){++s->skipped;latest.Close();cadence.unchanged();continue;}
    if(gpu.have)++s->compares;
    const bool different=gpu.frame(latest,s->stop.h);latest.Close();
    if(s->stopped())return;if(!s->visible())throw std::runtime_error("Dock moved or hidden");
-   if(!different){++s->skipped;continue;}
-   gpu.draw();++s->presents;
+   if(!different){++s->skipped;cadence.unchanged();continue;}
+   cadence.changed();gpu.draw();++s->presents;
    if(!ready){
     {std::lock_guard lock(s->mutex);s->published=gpu.swap;}
     ready=true;s->notify(1);
@@ -328,7 +376,7 @@ extern "C" int wr_optics_surface(void* opaque,void* compositorRaw,void** output)
  }catch(...){return 0;}
 }
 extern "C" void wr_optics_stats(void* opaque,uint64_t* out) noexcept {
- if(!opaque||!out)return;auto s=static_cast<Handle*>(opaque)->s;out[0]=s->input.load();out[1]=s->compares.load();out[2]=s->presents.load();out[3]=s->skipped.load();out[4]=s->adapterLuid.load();out[5]=s->monitorMatched.load()?1:0;
+ if(!opaque||!out)return;auto s=static_cast<Handle*>(opaque)->s;out[0]=s->input.load();out[1]=s->compares.load();out[2]=s->presents.load();out[3]=s->skipped.load();out[4]=s->adapterLuid.load();out[5]=s->monitorMatched.load()?1:0;out[6]=s->intervalTicks.load();out[7]=s->idleCadence.load()?1:0;out[8]=s->cadenceChanges.load();
 }
 extern "C" void wr_optics_stop(void* opaque) noexcept {
  if(!opaque)return;std::unique_ptr<Handle> h(static_cast<Handle*>(opaque));SetEvent(h->s->stop.h);

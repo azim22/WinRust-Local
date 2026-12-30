@@ -7,6 +7,7 @@ use windows::UI::Composition::{Compositor, ICompositionSurface};
 use std::ffi::c_void;
 
 pub(super) const NOTIFY: u32 = WM_APP + 0x371;
+pub(super) const QUERY_STATS: u32 = WM_APP + 0x372;
 pub(super) const DEBOUNCE: usize = 0x474C;
 #[cfg(target_env = "msvc")]
 unsafe extern "C" {
@@ -38,6 +39,15 @@ impl Optics {
         #[cfg(target_env = "msvc")] {unsafe{wr_optics_status(self.handle)}}
         #[cfg(not(target_env = "msvc"))] {-1}
     }
+    // Read-only, bounded scalar snapshot. No caller-supplied pointer or pixel data.
+    pub(super) fn stat(&self, index: usize)->Option<isize> {
+        #[cfg(target_env = "msvc")] {
+            let mut counts=[0u64;9];
+            unsafe {wr_optics_stats(self.handle,counts.as_mut_ptr());}
+            counts.get(index).and_then(|&n|isize::try_from(n).ok())
+        }
+        #[cfg(not(target_env = "msvc"))] {let _=index;None}
+    }
     pub(super) fn surface(&self,c:&Compositor)->Result<ICompositionSurface> {
         #[cfg(target_env = "msvc")] {
             let mut raw=null_mut();
@@ -54,8 +64,8 @@ impl Drop for Optics {
         // affinity leases are restored as the fields are dropped immediately.
         #[cfg(target_env = "msvc")] unsafe {
             if std::env::var_os("WINRUST_GLASS_TRACE").is_some() {
-                let mut counts=[0u64;6];wr_optics_stats(self.handle,counts.as_mut_ptr());
-                super::capture::note(&format!("optical stop: frames={} compares={} presents={} skipped={} adapter_luid={:016x} monitor_adapter={}",counts[0],counts[1],counts[2],counts[3],counts[4],counts[5]));
+                let mut counts=[0u64;9];wr_optics_stats(self.handle,counts.as_mut_ptr());
+                super::capture::note(&format!("optical stop: frames={} compares={} presents={} skipped={} adapter_luid={:016x} monitor_adapter={} interval_100ns={} idle={} cadence_changes={}",counts[0],counts[1],counts[2],counts[3],counts[4],counts[5],counts[6],counts[7],counts[8]));
             }
             wr_optics_stop(self.handle);
         }
