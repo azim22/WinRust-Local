@@ -71,7 +71,10 @@ struct PendingWindow(HWND);
 impl Drop for PendingWindow { fn drop(&mut self) { if !self.0.is_null() { unsafe { DestroyWindow(self.0); } } } }
 impl Drop for Glass {
     fn drop(&mut self) {
-        unsafe { self.stop_optics(); super::capture::aside(self.hwnd, false); DestroyWindow(self.hwnd); }
+        unsafe {
+            let _ = RemovePropW(self.hwnd, crate::wide("WinRustGlassRoleV1").as_ptr());
+            self.stop_optics(); super::capture::aside(self.hwnd, false); DestroyWindow(self.hwnd);
+        }
     }
 }
 unsafe extern "system" fn companion_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -90,7 +93,7 @@ unsafe extern "system" fn companion_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: L
     }
 }
 impl Glass {
-    unsafe fn new(owner: HWND, radius: i32, c: &Context) -> Result<Self> {
+    unsafe fn new(owner: HWND, radius: i32, c: &Context, dock: bool) -> Result<Self> {
         let name = crate::wide("WinRustLiveBackdrop");
         let instance = GetModuleHandleW(std::ptr::null());
         let wc = WNDCLASSW { lpfnWndProc: Some(companion_proc), hInstance: instance, lpszClassName: name.as_ptr(), ..std::mem::zeroed() };
@@ -113,6 +116,10 @@ impl Glass {
         target.SetRoot(&visual)?;
         if SetWindowSubclass(owner, Some(owner_proc), SUBCLASS, 0) == 0 { return Err(Error::from_thread()); }
         super::capture::aside(h, true);
+        // Discovery hint for a future external provider; never authorization.
+        // The provider must independently verify owner identity and window lifetime.
+        let role = crate::wide("WinRustGlassRoleV1");
+        let _ = SetPropW(h, role.as_ptr(), (if dock {1usize} else {2usize}) as _);
         pending.0 = null_mut();
         Ok(Self { hwnd: h, _target: target, visual, compositor:c.compositor.clone(), optical_request:false, optical_active:false, optical:None, optical_key:None, geometry, size: (0, 0, 0), radius, clarity: 35, applied_clarity: None, last: None })
     }
@@ -230,15 +237,29 @@ unsafe extern "system" fn owner_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
 
 /// Prepare once when painting a dock; changes to desktop contents never enter this path.
 pub(super) unsafe fn prepare(owner: HWND, radius: i32, clarity: u8) -> bool {
-    if owner.is_null() || super::PICTURE.get().is_some() || IsWindow(owner) == 0 { return false; }
     // Shelf has a different outer silhouette; don't put a mismatched rounded window under it.
     if owner as isize != crate::BAR.load(Relaxed) && !crate::second::is_bar(owner) { return false; }
+    prepare_own_window(owner, radius, clarity, true)
+}
+
+/// Own top-level Start/menu/panel window; no association with another process or desktop.
+pub(super) unsafe fn prepare_panel(owner: HWND, radius: i32, clarity: u8) -> bool {
+    if !COMPOSITOR_ONLY_GLASS { return false; }
+    prepare_own_window(owner, radius, clarity, false)
+}
+
+unsafe fn prepare_own_window(owner: HWND, radius: i32, clarity: u8, dock: bool) -> bool {
+    if owner.is_null() || super::PICTURE.get().is_some() || IsWindow(owner) == 0 { return false; }
+    let mut pid = 0;
+    if GetWindowThreadProcessId(owner, &mut pid) == 0 ||
+        pid != windows_sys::Win32::System::Threading::GetCurrentProcessId() ||
+        GetAncestor(owner, GA_ROOT) != owner { return false; }
     let Some(_guard) = enter() else { return false; };
     SURFACES.with_borrow_mut(|m| {
         let item = m.entry(owner as isize).or_insert_with(|| {
             CONTEXT.with_borrow_mut(|state| {
                 let ctx = state.get_or_insert_with(|| Context::new());
-                match ctx.as_ref().map_err(Clone::clone).and_then(|c| Glass::new(owner,radius,c)) {
+                match ctx.as_ref().map_err(Clone::clone).and_then(|c| Glass::new(owner,radius,c,dock)) {
                     Ok(g) => Some(g),
                     Err(e) => { eprintln!("native dock backdrop unavailable: {e}"); None }
                 }
@@ -247,7 +268,7 @@ pub(super) unsafe fn prepare(owner: HWND, radius: i32, clarity: u8) -> bool {
         let Some(g) = item.as_mut() else { return false };
         g.radius = radius;
         g.clarity = clarity;
-        g.optical_request=!COMPOSITOR_ONLY_GLASS && winrust_common::style::glass_cfg().optical_glass;
+        g.optical_request=dock && !COMPOSITOR_ONLY_GLASS && winrust_common::style::glass_cfg().optical_glass;
         if let Err(e) = g.sync(owner) {
             eprintln!("native dock backdrop sync failed: {e}");
             *item = None;

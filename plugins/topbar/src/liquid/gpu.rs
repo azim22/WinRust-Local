@@ -186,7 +186,7 @@ pub(crate) fn stop() {
 pub(crate) fn sync_gpu() {
     let style_glass = crate::style().glass();
     let cfg = winrust_common::style::glass_cfg();
-    if !style_glass || !cfg.liquid || !cfg.live_dock || !cfg.native_glass { super::backdrop::clear(); }
+    if !style_glass || !cfg.liquid || (!cfg.live_dock && !COMPOSITOR_ONLY_GLASS) || !cfg.native_glass { super::backdrop::clear(); }
     if !style_glass {
         stop();
     } else if COMPOSITOR_ONLY_GLASS || !needs_gpu(style_glass, winrust_common::style::glass_cfg().liquid) {

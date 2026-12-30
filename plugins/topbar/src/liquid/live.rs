@@ -117,8 +117,12 @@ pub(super) fn base(hwnd: HWND, frame: &mut [u32], w: i32, h: i32, radius: i32, t
 }
 
 pub(super) fn base_with_glass(hwnd: HWND, frame: &mut [u32], w: i32, h: i32, radius: i32, tint: u8, light: bool, live: bool, compositor_glass: bool) {
+    base_material(hwnd,frame,w,h,radius,tint,light,live,compositor_glass,Mat::Bar)
+}
+
+pub(super) fn base_material(hwnd: HWND, frame: &mut [u32], w: i32, h: i32, radius: i32, tint: u8, light: bool, live: bool, compositor_glass: bool, mat: Mat) {
     let alpha = opacity(tint);
-    let key = Key { w, h, radius, mat: Mat::Bar as u8, tint, light, native_alpha: alpha, compositor_glass, ..Key::default() };
+    let key = Key { w, h, radius, mat: mat as u8, tint, light, native_alpha: alpha, compositor_glass, ..Key::default() };
     CACHE.with_borrow_mut(|c| {
         let id = hwnd as isize;
         if !c.contains_key(&id) {
@@ -134,7 +138,7 @@ pub(super) fn base_with_glass(hwnd: HWND, frame: &mut [u32], w: i32, h: i32, rad
             e.stale = false;
             // A single small foreground buffer. Recalculating it is driven by geometry
             // or appearance, never by desktop movement.
-            let mut bg = vec![0xFF00_0000 | flat(Mat::Bar, light); frame.len()];
+            let mut bg = vec![0xFF00_0000 | flat(mat, light); frame.len()];
             bg.iter_mut().for_each(|p| *p = scale_alpha(*p, alpha));
             if compositor_glass { bevel(&mut bg, w, h, radius, light); }
             e.spans = mask_native(&mut bg, w, h, radius);
