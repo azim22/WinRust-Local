@@ -2,6 +2,10 @@
 use super::{Cached, data_file, now_ms, read_file, write_file};
 use std::{io, path::PathBuf, sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed}};
 
+// Integration preview: glass must never start monitor capture or bake desktop pixels.
+// Kept independent of old saved configuration; only this source branch opts into it.
+pub const COMPOSITOR_ONLY_GLASS: bool = true;
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct GlassCfg {
     /// Liquid Glass drawn by rust-glass (off: a plain dark surface).

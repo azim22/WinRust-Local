@@ -16,6 +16,17 @@ pub(crate) unsafe fn base(hwnd: HWND, bits: *mut u32, w: i32, h: i32, radius: i3
     let frame = std::slice::from_raw_parts_mut(bits, (w * h) as usize);
     let cfg = winrust_common::style::glass_cfg();
     let light = winrust_common::style::mac_light();
+    if COMPOSITOR_ONLY_GLASS && cfg.liquid && mat != Mat::Label {
+        // Keep the real compositor-owned backdrop when available. Until the external
+        // renderer is verified, panels use locally drawn translucent foregrounds.
+        // Never fall through to either monitor capture path, even on failure.
+        let native = mat == Mat::Bar && cfg.native_glass && cfg.live_dock &&
+            super::backdrop::prepare(hwnd, radius, cfg.clarity);
+        if !native { super::backdrop::forget(hwnd); }
+        let tint = if mat == Mat::Panel { cfg.tint.max(65) } else { cfg.tint };
+        super::live::base_with_glass(hwnd, frame, w, h, radius, tint, light, live, native);
+        return;
+    }
     if mat == Mat::Bar && cfg.liquid && cfg.live_dock {
         let native = if cfg.native_glass { super::backdrop::prepare(hwnd, radius, cfg.clarity) } else {
             super::backdrop::forget(hwnd); false

@@ -53,6 +53,7 @@ pub(crate) fn forget(hwnd: HWND) {
 }
 
 unsafe fn grab(r: Area) -> Vec<u32> {
+    if COMPOSITOR_ONLY_GLASS { return Vec::new(); }
     let (w, h) = ((r.right - r.left).max(1), (r.bottom - r.top).max(1));
     let sdc = GetDC(null_mut());
     if sdc.is_null() {
@@ -136,6 +137,7 @@ pub(crate) fn aside(hwnd: HWND, on: bool) {
 
 /// Copies the screen for the glass of `hwnd` (`shown`: it is on screen, and is left out), without the windows set aside.
 pub(super) unsafe fn grab_for(hwnd: HWND, shown: bool, r: Area) -> Vec<u32> {
+    if COMPOSITOR_ONLY_GLASS { return Vec::new(); }
     static ONE: Mutex<()> = Mutex::new(()); // two at once would put each other's windows back into the picture
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let excluded: Vec<HWND> = ASIDE
@@ -187,6 +189,7 @@ pub(super) fn take_look(e: &mut Cache) {
 /// takes 10 to 20 ms, frames the bar would drop. The old glass stays meanwhile; the surface is painted again when the
 /// copy is there. False when Windows refuses the thread.
 pub(super) fn look_again(e: &mut Cache, hwnd: HWND, at: Area) -> bool {
+    if COMPOSITOR_ONLY_GLASS { return false; }
     let (tx, got) = sync_channel(1);
     let id = hwnd as isize;
     let started = crate::shared::spawn(move || unsafe {

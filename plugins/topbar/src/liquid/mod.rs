@@ -13,6 +13,7 @@
 //!    of that picture; the bar paints its icons and text over it with GDI as before.
 //! 4. The frame is shown as a layered window with per-pixel alpha. Fills are solid: a highlight is exactly its colour.
 
+use winrust_common::style::COMPOSITOR_ONLY_GLASS;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ptr::null_mut;

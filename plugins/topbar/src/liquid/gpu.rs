@@ -26,6 +26,7 @@ pub(super) static FAILS: AtomicU32 = AtomicU32::new(0); // ms waited in a row fo
 pub(super) static PAUSED: AtomicU64 = AtomicU64::new(0); // plain surfaces until this moment, ms
 /// Starts the GPU worker in the background (it takes seconds on a cold start). Safe to call often.
 pub(crate) fn warm() {
+    if COMPOSITOR_ONLY_GLASS { return; }
     if unsafe { crate::now_ms() } < PAUSED.load(Relaxed) {
         return;
     }
@@ -188,7 +189,7 @@ pub(crate) fn sync_gpu() {
     if !style_glass || !cfg.liquid || !cfg.live_dock || !cfg.native_glass { super::backdrop::clear(); }
     if !style_glass {
         stop();
-    } else if !needs_gpu(style_glass, winrust_common::style::glass_cfg().liquid) {
+    } else if COMPOSITOR_ONLY_GLASS || !needs_gpu(style_glass, winrust_common::style::glass_cfg().liquid) {
         stop_worker();
     }
 }

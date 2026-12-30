@@ -131,7 +131,7 @@ impl Glass {
 
     unsafe fn begin_optics(&mut self,owner:HWND) {
         let cfg=winrust_common::style::glass_cfg();
-        if !cfg.optical_glass||!cfg.native_glass||!cfg.live_dock||!cfg.liquid||!self.optical_request||self.optical.is_some()||IsWindowVisible(owner)==0 {return;}
+        if COMPOSITOR_ONLY_GLASS||!cfg.optical_glass||!cfg.native_glass||!cfg.live_dock||!cfg.liquid||!self.optical_request||self.optical.is_some()||IsWindowVisible(owner)==0 {return;}
         let Some((at,radius,clarity))=self.optical_key else {return};
         let mut rect:RECT=std::mem::zeroed();
         if GetWindowRect(owner,&mut rect)==0 || [rect.left,rect.top,rect.right,rect.bottom]!=at ||
@@ -247,7 +247,7 @@ pub(super) unsafe fn prepare(owner: HWND, radius: i32, clarity: u8) -> bool {
         let Some(g) = item.as_mut() else { return false };
         g.radius = radius;
         g.clarity = clarity;
-        g.optical_request=winrust_common::style::glass_cfg().optical_glass;
+        g.optical_request=!COMPOSITOR_ONLY_GLASS && winrust_common::style::glass_cfg().optical_glass;
         if let Err(e) = g.sync(owner) {
             eprintln!("native dock backdrop sync failed: {e}");
             *item = None;

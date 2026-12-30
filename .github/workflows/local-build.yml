@@ -3,7 +3,7 @@ name: WinRust Local x64 build
 on:
   workflow_dispatch:
   push:
-    branches: [qa/optical-security-20261230]
+    branches: [qa/optical-security-20261230, qa/openfluidglass-20261230]
 
 permissions:
   contents: read
@@ -16,7 +16,7 @@ jobs:
       RUSTUP_TOOLCHAIN: 1.95.0-x86_64-pc-windows-msvc
       # Temporary rapid visual iterations on the one QA branch only.
       # Manual dispatch always runs the full suite before promotion.
-      QA_MODE: ${{ github.event_name == 'push' && github.ref_name == 'qa/optical-security-20261230' && 'preview' || 'full' }}
+      QA_MODE: ${{ github.event_name == 'push' && (github.ref_name == 'qa/optical-security-20261230' || github.ref_name == 'qa/openfluidglass-20261230') && 'preview' || 'full' }}
     steps:
       - name: Checkout reviewed source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262

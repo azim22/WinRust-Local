@@ -7,7 +7,7 @@ use super::fade::Key;
 
 pub(crate) fn dock_live() -> bool {
     let cfg = winrust_common::style::glass_cfg();
-    crate::style().glass() && cfg.liquid && cfg.live_dock
+    crate::style().glass() && cfg.liquid && (COMPOSITOR_ONLY_GLASS || cfg.live_dock)
 }
 
 /// Keep even the clearest glass hit-testable and legible; tint 100 is opaque.
