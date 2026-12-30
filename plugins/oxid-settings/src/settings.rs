@@ -1,6 +1,6 @@
 use crate::accent::swatches;
 use crate::Glass;
-use crate::materials::{panel_material, PanelRole};
+use crate::materials::{panel_material, section, PanelRole};
 use rust_glass::prelude::*;
 use winrust_common::style as st;
 

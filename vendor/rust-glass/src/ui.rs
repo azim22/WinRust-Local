@@ -513,14 +513,21 @@ impl<'a> Ui<'a> {
     /// Groups the widgets added in `f` on a rounded, nearly opaque card. Cards
     /// are content, not glass: glass belongs on floating controls.
     pub fn card<R>(&mut self, f: impl FnOnce(&mut Ui) -> R) -> R {
+        let fill =
+            if self.surface.darkness() > 0.5 { Color::gray(0.13).alpha(0.88) } else { Color::white(0.86) };
+        self.card_with_fill(fill, f)
+    }
+
+    /// Same layout and drawing order as `card`, with an application-specific
+    /// fill. A caller can let an already-rendered optical sheet show through
+    /// without creating a second glass element or changing the default.
+    pub fn card_with_fill<R>(&mut self, fill: Color, f: impl FnOnce(&mut Ui) -> R) -> R {
         let id = self.next_id();
         let w = self.available_width();
         let gap = if self.first || self.is_horizontal() { 0.0 } else { self.spacing };
         let start = self.cursor + vec2(0.0, gap);
         let h = self.size_of(id.with("card")).y;
         let r = Rect::from_min_size(start, vec2(w, h));
-        let fill =
-            if self.surface.darkness() > 0.5 { Color::gray(0.13).alpha(0.88) } else { Color::white(0.86) };
         self.painter().fill(r, 20.0, fill);
         let max = Rect { min: start + vec2(18.0, 16.0), max: vec2(start.x + w - 18.0, self.max_rect.max.y) };
         let mut ui = self.sub(id, max, Dir::Vertical);

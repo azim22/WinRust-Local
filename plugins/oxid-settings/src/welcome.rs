@@ -6,7 +6,7 @@
 //! of `st::GLASS_DEFAULT`.
 
 use super::*;
-use crate::materials::{panel_material, PanelRole};
+use crate::materials::{panel_material, section, PanelRole};
 use rust_glass::context::HostCommand;
 
 /// The window the page opens in: room for every choice without scrolling.
