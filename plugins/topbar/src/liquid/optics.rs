@@ -54,8 +54,8 @@ impl Drop for Optics {
         // affinity leases are restored as the fields are dropped immediately.
         #[cfg(target_env = "msvc")] unsafe {
             if std::env::var_os("WINRUST_GLASS_TRACE").is_some() {
-                let mut counts=[0u64;4];wr_optics_stats(self.handle,counts.as_mut_ptr());
-                super::capture::note(&format!("optical stop: frames={} compares={} presents={} skipped={}",counts[0],counts[1],counts[2],counts[3]));
+                let mut counts=[0u64;6];wr_optics_stats(self.handle,counts.as_mut_ptr());
+                super::capture::note(&format!("optical stop: frames={} compares={} presents={} skipped={} adapter_luid={:016x} monitor_adapter={}",counts[0],counts[1],counts[2],counts[3],counts[4],counts[5]));
             }
             wr_optics_stop(self.handle);
         }

@@ -81,6 +81,33 @@ void cs(uint3 id:SV_DispatchThreadID){
  uint w,h;before.GetDimensions(w,h);if(id.x>=w||id.y>=h)return;
  if(any(before.Load(int3(id.xy,0))!=after.Load(int3(id.xy,0)))){uint old;flag.InterlockedOr(0,1,old);}
 })";
+// The DWM compositor usually runs on the adapter that owns this monitor.
+// A default high-performance D3D device can force a full-frame cross-adapter
+// transfer on each WGC update, especially on hybrid laptops.
+static com_ptr<IDXGIAdapter1> monitor_adapter(HMONITOR monitor) {
+ com_ptr<IDXGIFactory1> factory;
+ if(FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1),factory.put_void())))return {};
+ for(UINT ai=0;;++ai){
+  com_ptr<IDXGIAdapter1> adapter;
+  auto hr=factory->EnumAdapters1(ai,adapter.put());
+  if(hr==DXGI_ERROR_NOT_FOUND)break;
+  if(FAILED(hr))return {};
+  DXGI_ADAPTER_DESC1 desc{};
+  if(FAILED(adapter->GetDesc1(&desc))||(desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE))continue;
+  for(UINT oi=0;;++oi){
+   com_ptr<IDXGIOutput> output;
+   hr=adapter->EnumOutputs(oi,output.put());
+   if(hr==DXGI_ERROR_NOT_FOUND)break;
+   if(FAILED(hr))break;
+   DXGI_OUTPUT_DESC od{};
+   if(SUCCEEDED(output->GetDesc(&od))&&od.AttachedToDesktop&&od.Monitor==monitor)return adapter;
+  }
+ }
+ return {};
+}
+static uint64_t luid_bits(LUID value) {
+ return (uint64_t(uint32_t(value.HighPart))<<32)|uint64_t(value.LowPart);
+}
 struct Gpu {
  com_ptr<ID3D11Device> dev;com_ptr<ID3D11DeviceContext> ctx;
  com_ptr<IDXGISwapChain1> swap;
@@ -97,18 +124,33 @@ struct Gpu {
  wgd::IDirect3DDevice runtime{nullptr};
  bool have=false;
  const int w,h,cw,ch,rx,ry,offsetX,offsetY,sourceW,sourceH;
+ uint64_t adapterLuid=0;bool monitorMatched=false;
  float radius,clarity;
- Gpu(int width,int height,RECT roi,RECT monitor,RECT dock,int r,int c):
+ Gpu(int width,int height,RECT roi,RECT monitor,RECT dock,int r,int c,HMONITOR mon):
   w(width),h(height),cw(roi.right-roi.left),ch(roi.bottom-roi.top),
   rx(roi.left-monitor.left),ry(roi.top-monitor.top),
   offsetX(dock.left-roi.left),offsetY(dock.top-roi.top),
   sourceW(monitor.right-monitor.left),sourceH(monitor.bottom-monitor.top),
   radius(float(std::clamp(r,0,std::min(w,h)/2))),clarity(float(std::clamp(c,0,100))/100.0f) {
-  check_hresult(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,nullptr,0,D3D11_SDK_VERSION,dev.put(),nullptr,ctx.put()));
+  auto preferred=monitor_adapter(mon);
+  // No WARP fallback: a software device would defeat the purpose of this path.
+  // Preserve the existing default hardware path if the output adapter cannot
+  // be opened (remote/hybrid driver or display reconfiguration).
+  HRESULT opened=E_FAIL;
+  if(preferred){
+   opened=D3D11CreateDevice(preferred.get(),D3D_DRIVER_TYPE_UNKNOWN,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,nullptr,0,D3D11_SDK_VERSION,dev.put(),nullptr,ctx.put());
+   monitorMatched=SUCCEEDED(opened);
+  }
+  if(FAILED(opened)){
+   dev=nullptr;ctx=nullptr;
+   check_hresult(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,nullptr,0,D3D11_SDK_VERSION,dev.put(),nullptr,ctx.put()));
+  }
   if(auto mt=dev.try_as<ID3D11Multithread>())mt->SetMultithreadProtected(TRUE);
   auto dx=dev.as<IDXGIDevice>();com_ptr<::IInspectable> rt;
   check_hresult(CreateDirect3D11DeviceFromDXGIDevice(dx.get(),rt.put()));runtime=rt.as<wgd::IDirect3DDevice>();
   com_ptr<IDXGIAdapter> a;check_hresult(dx->GetAdapter(a.put()));
+  DXGI_ADAPTER_DESC actual{};check_hresult(a->GetDesc(&actual));adapterLuid=luid_bits(actual.AdapterLuid);
+  if(monitorMatched){DXGI_ADAPTER_DESC1 wanted{};monitorMatched=SUCCEEDED(preferred->GetDesc1(&wanted))&&luid_bits(wanted.AdapterLuid)==adapterLuid;}
   com_ptr<IDXGIFactory2> f;check_hresult(a->GetParent(__uuidof(IDXGIFactory2),f.put_void()));
   DXGI_SWAP_CHAIN_DESC1 s{};s.Width=w;s.Height=h;s.Format=DXGI_FORMAT_B8G8R8A8_UNORM;s.SampleDesc.Count=1;
   s.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;s.BufferCount=2;s.Scaling=DXGI_SCALING_STRETCH;s.SwapEffect=DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;s.AlphaMode=DXGI_ALPHA_MODE_PREMULTIPLIED;
@@ -186,6 +228,7 @@ struct State {
  Event stop{true},frame;std::atomic<int> status{0};std::atomic<bool> sourceClosed{false};
  std::mutex mutex;com_ptr<IDXGISwapChain1> published;
  std::atomic<uint64_t> input{0},compares{0},presents{0},skipped{0};
+ std::atomic<uint64_t> adapterLuid{0};std::atomic<bool> monitorMatched{false};
  bool stopped() const {return WaitForSingleObject(stop.h,0)==WAIT_OBJECT_0;}
  bool visible() const {
   RECT actual{};return IsWindow(owner)&&IsWindowVisible(owner)&&!IsIconic(owner)&&
@@ -213,7 +256,8 @@ static void run(std::shared_ptr<State> s) noexcept {
   const int w=r.right-r.left,h=r.bottom-r.top;
   if(w<=0||h<=0||w>8192||h>512)throw std::runtime_error("Unsupported dock dimensions");
   constexpr int pad=32;RECT roi{std::max(mr.left,r.left-pad),std::max(mr.top,r.top-pad),std::min(mr.right,r.right+pad),std::min(mr.bottom,r.bottom+pad)};
-  Gpu gpu(w,h,roi,mr,r,s->radius,s->clarity);
+  Gpu gpu(w,h,roi,mr,r,s->radius,s->clarity,mon);
+  s->adapterLuid.store(gpu.adapterLuid);s->monitorMatched.store(gpu.monitorMatched);
   if(s->stopped())return;if(!s->visible())throw std::runtime_error("Dock moved or hidden");
   auto factory=get_activation_factory<GraphicsCaptureItem,IGraphicsCaptureItemInterop>();Session cap;
   check_hresult(factory->CreateForMonitor(mon,guid_of<IGraphicsCaptureItem>(),put_abi(cap.item)));
@@ -281,7 +325,7 @@ extern "C" int wr_optics_surface(void* opaque,void* compositorRaw,void** output)
  }catch(...){return 0;}
 }
 extern "C" void wr_optics_stats(void* opaque,uint64_t* out) noexcept {
- if(!opaque||!out)return;auto s=static_cast<Handle*>(opaque)->s;out[0]=s->input.load();out[1]=s->compares.load();out[2]=s->presents.load();out[3]=s->skipped.load();
+ if(!opaque||!out)return;auto s=static_cast<Handle*>(opaque)->s;out[0]=s->input.load();out[1]=s->compares.load();out[2]=s->presents.load();out[3]=s->skipped.load();out[4]=s->adapterLuid.load();out[5]=s->monitorMatched.load()?1:0;
 }
 extern "C" void wr_optics_stop(void* opaque) noexcept {
  if(!opaque)return;std::unique_ptr<Handle> h(static_cast<Handle*>(opaque));SetEvent(h->s->stop.h);
