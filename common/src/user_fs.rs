@@ -137,6 +137,22 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a CI-provided standard-user process and protected fixture"]
+    fn standard_qa_cannot_modify_protected_fixture() {
+        assert_eq!(crate::launch::process_token_elevation(), Some(false), "fixture test must run with a normal token");
+        let dir = PathBuf::from(std::env::var_os("WINRUST_QA_PROTECTED").expect("CI fixture directory"));
+        let f = dir.join("keep.txt");
+        assert_eq!(fs::read(&f).unwrap(), b"keep");
+        assert!(write(&f, b"modified").is_err());
+        assert!(write_atomic(&f, b"modified").is_err());
+        assert!(remove_file(&f).is_err());
+        assert!(hold_new(&dir.join("new.txt")).is_err());
+        assert!(!write_by(&f, |p| fs::write(p, b"modified").is_ok()));
+        assert_eq!(fs::read(&f).unwrap(), b"keep");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    }
+
+    #[test]
     fn a_new_held_file_never_replaces_an_existing_file() {
         let dir = folder("existing");
         let f = dir.join("keep.txt");

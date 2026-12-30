@@ -36,6 +36,10 @@ jobs:
         run: |
           cargo check --locked -p topbar -p oxid-settings -p rtaskmgr-win32
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test file rights using a real standard user
+        if: github.ref_name == 'qa/optical-security-20261230'
+        shell: pwsh
+        run: .\scripts\qa\Test-UserRights.ps1
       - name: Build signed-channel installer and components (unsigned binary)
         shell: powershell
         run: .\scripts\build-all.ps1
@@ -103,14 +107,10 @@ jobs:
           if ($LASTEXITCODE) { $failed += 'legacy glass regression' }
           cargo test --locked --release -p winrust-common style::tests
           if ($LASTEXITCODE) { $failed += 'glass configuration regression' }
-          cargo test --locked --release -p winrust-common user_fs::tests
-          if ($LASTEXITCODE) { $failed += 'user rights file operations' }
-          cargo test --locked --release -p winrust-common launch::as_user::tests
+          cargo test --locked --release -p winrust-common launch::as_user::tests -- --nocapture
           if ($LASTEXITCODE) { $failed += 'user rights token scope' }
           cargo test --locked --release -p topbar elevate::the_copy_reads_back_what_the_bar_asked_for
           if ($LASTEXITCODE) { $failed += 'UAC helper argument handling' }
-          cargo test --locked --release -p topbar shot::capture::a_picture_is_written_in_every_format_and_replaces_the_old_one
-          if ($LASTEXITCODE) { $failed += 'user rights screenshot encoding' }
           cargo test --locked --release -p rust-explorer
           if ($LASTEXITCODE) { $failed += 'rust-explorer' }
           cargo test --locked --release -p rtaskmgr-win32

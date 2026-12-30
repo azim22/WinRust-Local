@@ -130,9 +130,18 @@ mod tests {
     #[test]
     fn an_elevated_program_drops_its_rights_and_a_normal_one_just_runs() {
         let elevated = process_token_elevation().expect("process token elevation");
-        match with_user_rights(impersonating) {
-            Some(borrowed) => assert_eq!(borrowed, elevated),
-            None => assert!(elevated, "only an elevated program without a desktop may refuse"),
+        let called = std::cell::Cell::new(false);
+        match with_user_rights(|| { called.set(true); impersonating() }) {
+            Some(borrowed) => {
+                assert!(called.get());
+                assert_eq!(borrowed, elevated);
+                println!("verified user-rights call ran (elevated={elevated}, impersonating={borrowed})");
+            }
+            None => {
+                assert!(elevated, "only an elevated program without a verified desktop user may refuse");
+                assert!(!called.get(), "refused call must never run");
+                println!("verified fail-closed when no normal desktop token is available");
+            }
         }
         assert!(!impersonating());
     }
