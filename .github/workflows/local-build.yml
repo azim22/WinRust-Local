@@ -2,6 +2,8 @@ name: WinRust Local x64 build
 
 on:
   workflow_dispatch:
+  push:
+    branches: [qa/native-refraction-probe-20261230]
 
 permissions:
   contents: read
@@ -122,23 +124,23 @@ jobs:
           $vc = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
           $src = Resolve-Path 'scripts\qa\native-glass\NativeGlassProof.cpp'
           New-Item -ItemType Directory -Path glass-probe -Force | Out-Null
-          $out = Join-Path (Resolve-Path glass-probe) 'NativeRefractionProof.exe'
+          $out = Join-Path (Resolve-Path glass-probe) 'NativeVisualSurfaceProof.exe'
           $line = "call ""$vc"" && cl /nologo /std:c++20 /EHsc /W4 /O2 /DUNICODE /D_UNICODE ""$src"" /Fe:""$out"" /link dwmapi.lib user32.lib gdi32.lib windowsapp.lib CoreMessaging.lib dxguid.lib d2d1.lib"
           & cmd.exe /d /c $line
           if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $out)) { throw "Compile failed: $LASTEXITCODE" }
           @{
             commit = (git rev-parse HEAD).Trim()
-            name = 'NativeRefractionProof.exe'
+            name = 'NativeVisualSurfaceProof.exe'
             sha256 = (Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash.ToLower()
             source_sha256 = (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash.ToLower()
             size = (Get-Item -LiteralPath $out).Length
-            purpose = 'Isolated synthetic QA only; not installed'
+            purpose = 'Isolated display-only synthetic VisualSurface QA; not installed'
           } | ConvertTo-Json | Set-Content glass-probe/provenance.json -Encoding utf8
           Get-Content glass-probe/provenance.json
       - name: Upload QA proof, no release
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: NativeRefractionProof
+          name: NativeVisualSurfaceProof
           path: glass-probe/
           retention-days: 7
           if-no-files-found: error
