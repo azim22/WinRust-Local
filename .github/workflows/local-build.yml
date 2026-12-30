@@ -28,6 +28,12 @@ jobs:
         run: python -X utf8 scripts/check-local-policy.py
       - name: Test local mod policy
         run: cargo test --locked -p winrust-common local_fork
+      - name: Check optical dock and settings compilation
+        if: github.ref_name == 'qa/optical-dock-20261230'
+        shell: pwsh
+        run: |
+          cargo check --locked -p topbar -p oxid-settings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build signed-channel installer and components (unsigned binary)
         shell: powershell
         run: .\scripts\build-all.ps1

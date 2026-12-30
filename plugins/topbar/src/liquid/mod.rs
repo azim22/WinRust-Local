@@ -40,6 +40,7 @@ pub(crate) enum Mat {
 
 
 mod backdrop;
+mod optics;
 mod capture;
 mod fade;
 mod gpu;

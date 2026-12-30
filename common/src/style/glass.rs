@@ -10,6 +10,8 @@ pub struct GlassCfg {
     pub live_dock: bool,
     /// Actual live background blur via Windows Composition, not captured pixels.
     pub native_glass: bool,
+    /// Explicit opt-in: monitor pixels processed in GPU memory for live refraction.
+    pub optical_glass: bool,
     /// 0 = clear glass .. 100 = fully tinted.
     pub tint: u8,
     /// 0 = frosted .. 100 = clear (less blur, more bend).
@@ -96,7 +98,7 @@ pub fn start_links(mask: u32) -> Vec<usize> {
     (0..START_LINKS.len()).filter(|i| mask & (1 << i) != 0).collect()
 }
 
-pub const GLASS_DEFAULT: GlassCfg = GlassCfg { liquid: true, live_dock: true, native_glass: true, tint: 35, clarity: 35, appearance: 2, search: 1, taskview: true, bell: true, fill: false, float: false, shelf: true, icon: 0, dock: 0, favorites: true, rows: 2, dots: true, seconds: false, font: 0, round: 60, recent: 6, links: START_LINKS_DEFAULT, store: false, look: 2, mostused: true };
+pub const GLASS_DEFAULT: GlassCfg = GlassCfg { liquid: true, live_dock: true, native_glass: true, optical_glass: false, tint: 35, clarity: 35, appearance: 2, search: 1, taskview: true, bell: true, fill: false, float: false, shelf: true, icon: 0, dock: 0, favorites: true, rows: 2, dots: true, seconds: false, font: 0, round: 60, recent: 6, links: START_LINKS_DEFAULT, store: false, look: 2, mostused: true };
 
 /// The sizes the settings offer for the dock's app icons and for its height, logical px: XS to XL.
 pub const DOCK_ICONS: [u8; 5] = [24, 28, 32, 35, 38];
@@ -159,6 +161,7 @@ pub fn parse_glass(text: &str) -> GlassCfg {
             "liquid" => c.liquid = n != 0,
             "live_dock" => c.live_dock = n != 0,
             "native_glass" => c.native_glass = n != 0,
+            "optical_glass" => c.optical_glass = n == 1,
             "tint" => c.tint = pct,
             "clarity" => c.clarity = pct,
             "appearance" => c.appearance = n.min(2) as u8,
@@ -189,8 +192,8 @@ pub fn parse_glass(text: &str) -> GlassCfg {
 
 pub fn glass_text(c: &GlassCfg) -> String {
     format!(
-        "liquid={}\nlive_dock={}\nnative_glass={}\ntint={}\nclarity={}\nappearance={}\nsearch={}\ntaskview={}\nbell={}\nfill={}\nfloat={}\nshelf={}\nicon={}\ndock={}\nfavorites={}\nrows={}\ndots={}\nseconds={}\nfont={}\nround={}\nrecent={}\nlinks={}\nstore={}\nlook={}\nmostused={}\n",
-        c.liquid as u8, c.live_dock as u8, c.native_glass as u8, c.tint, c.clarity, c.appearance, c.search, c.taskview as u8, c.bell as u8, c.fill as u8, c.float as u8, c.shelf as u8, c.icon, c.dock, c.favorites as u8, c.rows, c.dots as u8, c.seconds as u8, c.font, c.round, c.recent, c.links, c.store as u8, c.look, c.mostused as u8
+        "liquid={}\nlive_dock={}\nnative_glass={}\noptical_glass={}\ntint={}\nclarity={}\nappearance={}\nsearch={}\ntaskview={}\nbell={}\nfill={}\nfloat={}\nshelf={}\nicon={}\ndock={}\nfavorites={}\nrows={}\ndots={}\nseconds={}\nfont={}\nround={}\nrecent={}\nlinks={}\nstore={}\nlook={}\nmostused={}\n",
+        c.liquid as u8, c.live_dock as u8, c.native_glass as u8, c.optical_glass as u8, c.tint, c.clarity, c.appearance, c.search, c.taskview as u8, c.bell as u8, c.fill as u8, c.float as u8, c.shelf as u8, c.icon, c.dock, c.favorites as u8, c.rows, c.dots as u8, c.seconds as u8, c.font, c.round, c.recent, c.links, c.store as u8, c.look, c.mostused as u8
     )
 }
 

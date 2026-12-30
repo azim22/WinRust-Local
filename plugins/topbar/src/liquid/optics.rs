@@ -1,0 +1,63 @@
+//! Opt-in worker interface. The Rust dock owns the window lifecycle, display-affinity
+//! leases and Composition visual; the native worker owns only WGC and the D3D context.
+use super::*;
+use windows::core::{Interface, Result};
+use windows::UI::Composition::{Compositor, ICompositionSurface};
+#[cfg(target_env = "msvc")]
+use std::ffi::c_void;
+
+pub(super) const NOTIFY: u32 = WM_APP + 0x371;
+pub(super) const DEBOUNCE: usize = 0x474C;
+#[cfg(target_env = "msvc")]
+unsafe extern "C" {
+    fn wr_optics_start(owner: HWND, companion: HWND, rect: *const RECT, radius: i32, clarity: i32, notify: u32) -> *mut c_void;
+    fn wr_optics_status(handle: *mut c_void) -> i32;
+    fn wr_optics_surface(handle: *mut c_void, compositor: *mut c_void, output: *mut *mut c_void) -> i32;
+    fn wr_optics_stats(handle: *mut c_void, output: *mut u64);
+    fn wr_optics_stop(handle: *mut c_void);
+}
+pub(super) struct Optics {
+    #[cfg(target_env = "msvc")]
+    handle: *mut c_void,
+    #[cfg(target_env = "msvc")]
+    _leases: [super::capture::AffinityGuard;2],
+}
+impl Optics {
+    pub(super) unsafe fn new(owner: HWND, companion: HWND, rect: &RECT, radius:i32, clarity:u8) -> Option<Self> {
+        #[cfg(target_env = "msvc")] {
+            // Only our own dock and compositor companion are excluded, before capture.
+            let leases=[super::capture::AffinityGuard::new(owner)?,super::capture::AffinityGuard::new(companion)?];
+            let h=wr_optics_start(owner,companion,rect,radius,i32::from(clarity),NOTIFY);
+            if h.is_null(){return None;}
+            super::capture::note("optical capture started");
+            Some(Self{handle:h,_leases:leases})
+        }
+        #[cfg(not(target_env = "msvc"))] { let _=(owner,companion,rect,radius,clarity);None }
+    }
+    pub(super) fn status(&self)->i32 {
+        #[cfg(target_env = "msvc")] {unsafe{wr_optics_status(self.handle)}}
+        #[cfg(not(target_env = "msvc"))] {-1}
+    }
+    pub(super) fn surface(&self,c:&Compositor)->Result<ICompositionSurface> {
+        #[cfg(target_env = "msvc")] {
+            let mut raw=null_mut();
+            let ok=unsafe{wr_optics_surface(self.handle,c.as_raw(),&mut raw)};
+            if ok!=0&&!raw.is_null(){return Ok(unsafe{ICompositionSurface::from_raw(raw)});}
+        }
+        let _=c;
+        Err(windows::core::Error::from(windows::core::HRESULT(0x80004005u32 as i32)))
+    }
+}
+impl Drop for Optics {
+    fn drop(&mut self) {
+        // Signal first, without joining the GPU worker on the UI thread; the
+        // affinity leases are restored as the fields are dropped immediately.
+        #[cfg(target_env = "msvc")] unsafe {
+            if std::env::var_os("WINRUST_GLASS_TRACE").is_some() {
+                let mut counts=[0u64;4];wr_optics_stats(self.handle,counts.as_mut_ptr());
+                super::capture::note(&format!("optical stop: frames={} compares={} presents={} skipped={}",counts[0],counts[1],counts[2],counts[3]));
+            }
+            wr_optics_stop(self.handle);
+        }
+    }
+}

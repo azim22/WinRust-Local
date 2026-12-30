@@ -2,6 +2,7 @@
 //! CompositionBackdropBrush; the existing per-pixel foreground keeps icons and input.
 //! No screen capture, readback, background polling or new UI thread.
 use super::*;
+use super::optics::{self,Optics};
 use std::cell::Cell;
 use windows::core::{Error, Interface, Result};
 use windows::System::{DispatcherQueue, DispatcherQueueController};
@@ -21,6 +22,11 @@ struct Glass {
     hwnd: HWND,
     _target: DesktopWindowTarget,
     visual: SpriteVisual,
+    compositor: Compositor,
+    optical_request: bool,
+    optical_active: bool,
+    optical: Option<Optics>,
+    optical_key: Option<([i32;4],i32,u8)>,
     geometry: CompositionRoundedRectangleGeometry,
     size: (i32, i32, i32),
     radius: i32,
@@ -55,13 +61,15 @@ struct PendingWindow(HWND);
 impl Drop for PendingWindow { fn drop(&mut self) { if !self.0.is_null() { unsafe { DestroyWindow(self.0); } } } }
 impl Drop for Glass {
     fn drop(&mut self) {
-        unsafe { super::capture::aside(self.hwnd, false); DestroyWindow(self.hwnd); }
+        unsafe { self.stop_optics(); super::capture::aside(self.hwnd, false); DestroyWindow(self.hwnd); }
     }
 }
 unsafe extern "system" fn companion_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_NCHITTEST => HTTRANSPARENT as LRESULT,
         WM_MOUSEACTIVATE => MA_NOACTIVATEANDEAT as LRESULT,
+        WM_TIMER if wp == optics::DEBOUNCE => { KillTimer(hwnd,optics::DEBOUNCE); optics_event(hwnd,true); 0 }
+        optics::NOTIFY => { optics_event(hwnd,false); 0 }
         WM_ERASEBKGND => 1,
         WM_PAINT => {
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
@@ -95,7 +103,46 @@ impl Glass {
         if SetWindowSubclass(owner, Some(owner_proc), SUBCLASS, 0) == 0 { return Err(Error::from_thread()); }
         super::capture::aside(h, true);
         pending.0 = null_mut();
-        Ok(Self { hwnd: h, _target: target, visual, geometry, size: (0, 0, 0), radius, clarity: 35, applied_clarity: None, last: None })
+        Ok(Self { hwnd: h, _target: target, visual, compositor:c.compositor.clone(), optical_request:false, optical_active:false, optical:None, optical_key:None, geometry, size: (0, 0, 0), radius, clarity: 35, applied_clarity: None, last: None })
+    }
+
+    unsafe fn stop_optics(&mut self) {
+        KillTimer(self.hwnd,optics::DEBOUNCE);
+        self.optical.take();
+        if self.optical_active {
+            self.optical_active=false;
+            if let Ok(b)=self.compositor.CreateHostBackdropBrush() { let _=self.visual.SetBrush(&b); }
+            let _=self.visual.SetOpacity(1.0 - 0.75*self.clarity.min(100) as f32/100.0);
+            self.applied_clarity=Some(self.clarity);
+        }
+    }
+
+    unsafe fn begin_optics(&mut self,owner:HWND) {
+        let cfg=winrust_common::style::glass_cfg();
+        if !cfg.optical_glass||!cfg.native_glass||!cfg.live_dock||!cfg.liquid||!self.optical_request||self.optical.is_some()||IsWindowVisible(owner)==0 {return;}
+        let Some((at,radius,clarity))=self.optical_key else {return};
+        let mut rect:RECT=std::mem::zeroed();
+        if GetWindowRect(owner,&mut rect)==0 || [rect.left,rect.top,rect.right,rect.bottom]!=at ||
+            IsIconic(owner)!=0||super::tilt_fill::tilted(owner)||IsWindowVisible(self.hwnd)==0{return;}
+        self.optical=Optics::new(owner,self.hwnd,&rect,radius,clarity);
+        if self.optical.is_none(){eprintln!("optical dock unavailable; retaining native blur");}
+    }
+
+    fn finish_optics(&mut self) {
+        let Some(o)=self.optical.as_ref() else{return};
+        match o.status(){
+            1 if !self.optical_active=>{
+                let result=o.surface(&self.compositor).and_then(|surface|{
+                    let brush=self.compositor.CreateSurfaceBrush()?;
+                    brush.SetSurface(&surface)?;
+                    self.visual.SetBrush(&brush)?;
+                    self.visual.SetOpacity(1.0)
+                });
+                if result.is_ok(){self.optical_active=true;super::capture::note("optical composition ready");}else{self.optical_active=true;unsafe{self.stop_optics();}}
+            }
+            -1=>{eprintln!("optical dock worker stopped; retaining native blur");unsafe{self.stop_optics();}}
+            _=>{}
+        }
     }
 
     unsafe fn resize(&mut self, w: i32, h: i32) -> Result<()> {
@@ -122,13 +169,14 @@ impl Glass {
         if GetWindowRect(owner, &mut r) == 0 || IsWindowVisible(owner) == 0 || IsIconic(owner) != 0
             || super::tilt_fill::tilted(owner) || MonitorFromRect(&r, MONITOR_DEFAULTTONULL).is_null()
             || r.right <= r.left || r.bottom <= r.top {
+            self.stop_optics(); self.optical_key=None;
             if IsWindowVisible(self.hwnd) != 0 { ShowWindow(self.hwnd, SW_HIDE); }
             self.last = None;
             return Ok(())
         }
         let at = [r.left, r.top, r.right, r.bottom];
         self.resize(r.right-r.left, r.bottom-r.top)?;
-        if self.applied_clarity != Some(self.clarity) {
+        if !self.optical_active && self.applied_clarity != Some(self.clarity) {
             // Blend the compositor's native blur with the unblurred desktop; no synthetic
             // image or blur radius is manufactured by the application.
             self.visual.SetOpacity(1.0 - 0.75 * self.clarity.min(100) as f32 / 100.0)?;
@@ -144,6 +192,15 @@ impl Glass {
             }
             self.last = Some(at);
         }
+        // Do not open a capture during slide/DPI animation. A one-shot timer
+        // waits for stable geometry; it is neither a sampling nor render timer.
+        let key=if self.optical_request && owner as isize == crate::BAR.load(Relaxed) {Some((at,self.radius,self.clarity))}else{None};
+        if key!=self.optical_key{
+            self.stop_optics();
+            self.optical_key=key;
+            if key.is_some(){SetTimer(self.hwnd,optics::DEBOUNCE,180,None);}
+        }
+        self.finish_optics();
         Ok(())
     }
 }
@@ -174,6 +231,7 @@ pub(super) unsafe fn prepare(owner: HWND, radius: i32, clarity: u8) -> bool {
         let Some(g) = item.as_mut() else { return false };
         g.radius = radius;
         g.clarity = clarity;
+        g.optical_request=winrust_common::style::glass_cfg().optical_glass;
         if let Err(e) = g.sync(owner) {
             eprintln!("native dock backdrop sync failed: {e}");
             *item = None;
@@ -187,6 +245,19 @@ pub(crate) unsafe fn sync(hwnd: HWND) {
     SURFACES.with_borrow_mut(|m| if let Some(item) = m.get_mut(&(hwnd as isize)) {
         if let Some(g) = item.as_mut() {
             if g.sync(hwnd).is_err() { *item = None; InvalidateRect(hwnd, std::ptr::null(), 0); }
+        }
+    });
+}
+unsafe fn optics_event(companion:HWND,begin:bool){
+    let Some(_guard)=enter() else{return;};
+    SURFACES.with_borrow_mut(|m|{
+        for (&id,slot) in m.iter_mut(){
+            if let Some(g)=slot.as_mut() {
+                if g.hwnd==companion{
+                    if begin{g.begin_optics(id as HWND);}else{g.finish_optics();}
+                    break;
+                }
+            }
         }
     });
 }

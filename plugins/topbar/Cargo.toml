@@ -24,6 +24,7 @@ dhat = ["dep:dhat"]
 
 [build-dependencies]
 embed-resource = "3"
+cc = "1.11.2"
 
 [dev-dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_System_StationsAndDesktops"] }

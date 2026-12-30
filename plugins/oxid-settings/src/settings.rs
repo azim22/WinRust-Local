@@ -76,7 +76,15 @@ impl Glass {
                                 SettingsRow::new(t!("Живое стекло", "Live glass")).icon(Icon::Layers, Color::GREEN).show(ui, |ui| {
                                     ui.add(Toggle::new(&mut cfg.native_glass));
                                 });
-                                ui.caption(if cfg.native_glass {
+                                if cfg.native_glass {
+                                    SettingsRow::new(t!("GPU-преломление", "GPU refraction")).icon(Icon::Layers, Color::GREEN).show(ui, |ui| {
+                                        ui.add(Toggle::new(&mut cfg.optical_glass));
+                                    });
+                                    ui.caption(t!("Использует захват монитора Windows только для GPU-обработки области дока. Изображения не сохраняются и не передаются. Индикатор захвата виден; док исключён из записей и снимков при активном режиме.", "Uses Windows monitor capture for GPU-only dock processing. No image storage or transmission. The Windows capture indicator stays visible; the dock is excluded from screenshots and recordings while active."));
+                                }
+                                ui.caption(if cfg.native_glass && cfg.optical_glass {
+                                    t!("Оптическое стекло, с нативным размытием при недоступности GPU.", "Optical glass, with native blur fallback when GPU optics are unavailable.")
+                                } else if cfg.native_glass {
                                     t!("Нативное размытие Windows и световой кант, без снимков. Преломление пока не имитируется.", "Native Windows blur and glass highlights, no screen copies. Refraction is not simulated yet.")
                                 } else {
                                     t!("Прозрачный фон без размытия, без снимков экрана.", "Translucent background without blur or screen copies.")
