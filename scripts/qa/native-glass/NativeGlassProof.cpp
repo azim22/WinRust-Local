@@ -1,163 +1,112 @@
-// Isolated opt-in diagnostic. Only synthetic windows and pixel samples; no installation.
+// Display-only compositor feasibility preview for dock and menu.
+// Uses no screen DC, capture, GPU readback, DWM hook or private API.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
 #include <dwmapi.h>
 #include <DispatcherQueue.h>
 #include <windows.ui.composition.interop.h>
-#include <windows.graphics.effects.interop.h>
-#include <d2d1effects.h>
 #include <winrt/Windows.Foundation.h>
-#include <winrt/Windows.Graphics.Effects.h>
 #include <winrt/Windows.System.h>
 #include <winrt/Windows.UI.h>
 #include <winrt/Windows.UI.Composition.h>
 #include <winrt/Windows.UI.Composition.Desktop.h>
 #include <winrt/Windows.Foundation.Numerics.h>
-#include <algorithm>
-#include <array>
-#include <cmath>
-#include <cstdio>
-#include <fstream>
 #include <filesystem>
-#include <string>
+#include <fstream>
+#include <vector>
 using namespace winrt;
 using namespace Windows::UI::Composition;
 using namespace Windows::UI::Composition::Desktop;
 using namespace Windows::Foundation::Numerics;
 namespace abi = ABI::Windows::UI::Composition::Desktop;
-namespace awge=ABI::Windows::Graphics::Effects;
-namespace wge=winrt::Windows::Graphics::Effects;
-namespace wf=winrt::Windows::Foundation;
-// Display-only CompositionVisualSurface experiment; no desktop texture export.
 static int phase=0;
-static constexpr int BGW=640, BGH=300, OX=80, OY=72, OW=480, OH=156;
-static constexpr wchar_t BgClass[]=L"WinRustGlassSyntheticBackdrop", GlassClass[]=L"WinRustGlassProof";
-struct OwnWindow { HWND h{}; ~OwnWindow(){ if(h) DestroyWindow(h); } };
-static LRESULT CALLBACK bgProc(HWND h, UINT m, WPARAM w, LPARAM l) {
-    if(m==WM_PAINT) {
-        PAINTSTRUCT ps{}; HDC dc=BeginPaint(h,&ps);
-        RECT r{0,0,BGW/2,BGH}; auto b=CreateSolidBrush(phase?RGB(16,40,240):RGB(240,40,16)); FillRect(dc,&r,b); DeleteObject(b);
-        RECT right{BGW/2,0,BGW,BGH}; auto reverse=CreateSolidBrush(phase?RGB(240,40,16):RGB(16,40,240));
-        FillRect(dc,&right,reverse);DeleteObject(reverse);
-        EndPaint(h,&ps); return 0;
-    }
-    if(m==WM_ERASEBKGND)return 1;
-    return DefWindowProcW(h,m,w,l);
+static bool done=false;
+static constexpr int BW=720,BH=420;
+static constexpr wchar_t BgClass[]=L"WinRustNativeDockProofBackground", GlassClass[]=L"WinRustNativeDockProofGlass";
+struct OwnWindow { HWND h{}; ~OwnWindow(){if(h)DestroyWindow(h);} };
+static LRESULT CALLBACK bgProc(HWND h,UINT m,WPARAM w,LPARAM l) {
+ if(m==WM_CLOSE){done=true;return 0;}
+ if(m==WM_LBUTTONDOWN){phase=(phase+1)%3;InvalidateRect(h,nullptr,FALSE);return 0;}
+ if(m==WM_PAINT){
+  PAINTSTRUCT ps{};HDC dc=BeginPaint(h,&ps);
+  RECT r{0,0,BW,BH};HBRUSH back=CreateSolidBrush(RGB(25,38,55));FillRect(dc,&r,back);DeleteObject(back);
+  // Own synthetic diagonal stripes: a displaced line must visibly kink at the glass edge.
+  HBRUSH stripe=CreateSolidBrush(phase==0?RGB(235,104,55):phase==1?RGB(75,225,160):RGB(115,155,250));
+  HGDIOBJ old=SelectObject(dc,stripe);HGDIOBJ pen=SelectObject(dc,GetStockObject(NULL_PEN));
+  for(int x=-BH+phase*20;x<BW+BH;x+=74){POINT p[]={{x,62},{x+24,62},{x+BH-62,BH},{x+BH-38,BH}};Polygon(dc,p,4);}
+  SelectObject(dc,pen);SelectObject(dc,old);DeleteObject(stripe);
+  SetTextColor(dc,RGB(245,245,245));SetBkMode(dc,TRANSPARENT);
+  RECT label{16,8,BW-16,59};DrawTextW(dc,L"Native compositor proof | click background to change stripes\nUpper: dock - lower right: menu. Bent edges = real displacement.",-1,&label,DT_LEFT|DT_WORDBREAK|DT_NOPREFIX);
+  EndPaint(h,&ps);return 0;
+ }
+ if(m==WM_ERASEBKGND)return 1;
+ return DefWindowProcW(h,m,w,l);
 }
-static LRESULT CALLBACK glassProc(HWND h,UINT m,WPARAM w,LPARAM l) {
-    if(m==WM_ERASEBKGND)return 1;
-    if(m==WM_PAINT){PAINTSTRUCT ps{};BeginPaint(h,&ps);EndPaint(h,&ps);return 0;}
-    return DefWindowProcW(h,m,w,l);
+static LRESULT CALLBACK glassProc(HWND h,UINT m,WPARAM w,LPARAM l){
+ if(m==WM_NCHITTEST)return HTTRANSPARENT;
+ if(m==WM_ERASEBKGND)return 1;
+ if(m==WM_PAINT){PAINTSTRUCT ps{};BeginPaint(h,&ps);EndPaint(h,&ps);return 0;}
+ return DefWindowProcW(h,m,w,l);
 }
-static void pump(unsigned ms) {
-    ULONGLONG stop=GetTickCount64()+ms;
-    do {
-        MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}
-        MsgWaitForMultipleObjects(0,nullptr,FALSE,10,QS_ALLINPUT);
-    }while(GetTickCount64()<stop);
-}
-static HWND sampleBg{},sampleGlass{};
-static COLORREF sample(int x,int y) {
-    // The test may measure only points covered by our synthetic windows. Abort
-    // if another application occludes any point; never read its contents.
-    POINT pos{x,y};HWND here=WindowFromPoint(pos);if(here!=sampleBg&&here!=sampleGlass)throw hresult_error(E_FAIL,L"Synthetic point obscured");
-    HDC screen=GetDC(nullptr); if(!screen)throw hresult_error(E_FAIL);
-    HDC dc=CreateCompatibleDC(screen); HBITMAP bmp=CreateCompatibleBitmap(screen,1,1);
-    if(!dc || !bmp){if(bmp)DeleteObject(bmp); if(dc)DeleteDC(dc);ReleaseDC(nullptr,screen);throw hresult_error(E_FAIL);}
-    HGDIOBJ prior=SelectObject(dc,bmp);
-    const BOOL ok=BitBlt(dc,0,0,1,1,screen,x,y,SRCCOPY|CAPTUREBLT);
-    const COLORREF c=ok?GetPixel(dc,0,0):CLR_INVALID;
-    SelectObject(dc,prior);DeleteObject(bmp);DeleteDC(dc);ReleaseDC(nullptr,screen);
-    if(c==CLR_INVALID)throw hresult_error(E_FAIL);return c;
-}
-static int contrast(COLORREF c){return int(GetRValue(c))-int(GetBValue(c));}
-static int luminance(COLORREF c){return (GetRValue(c)+GetGValue(c)+GetBValue(c))/3;}
-static int error(COLORREF a,COLORREF b){return abs(int(GetRValue(a))-int(GetRValue(b)))+abs(int(GetGValue(a))-int(GetGValue(b)))+abs(int(GetBValue(a))-int(GetBValue(b)));}
-static void reg(HINSTANCE inst,const wchar_t* name,WNDPROC proc) {
-    WNDCLASSW wc{};wc.hInstance=inst;wc.lpszClassName=name;wc.lpfnWndProc=proc;wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
-    if(!RegisterClassW(&wc))throw_last_error();
-}
+static void reg(HINSTANCE i,wchar_t const* n,WNDPROC p){WNDCLASSW c{};c.hInstance=i;c.lpszClassName=n;c.lpfnWndProc=p;c.hCursor=LoadCursorW(nullptr,IDC_ARROW);if(!RegisterClassW(&c))throw_last_error();}
+struct Panel {
+ DesktopWindowTarget target{nullptr};
+ ContainerVisual root{nullptr},source{nullptr};
+ CompositionVisualSurface surface{nullptr};
+ std::vector<CompositionSurfaceBrush> brushes;
+ Panel(Compositor const& c,HWND h,int w,int hh,int radius,int bend){
+  BOOL enabled=TRUE;check_hresult(DwmSetWindowAttribute(h,DWMWA_USE_HOSTBACKDROPBRUSH,&enabled,sizeof(enabled)));
+  auto interop=c.as<abi::ICompositorDesktopInterop>();
+  check_hresult(interop->CreateDesktopWindowTarget(h,true,reinterpret_cast<abi::IDesktopWindowTarget**>(put_abi(target))));
+  root=c.CreateContainerVisual();root.Size({float(w),float(hh)});
+  source=c.CreateContainerVisual();source.Size({float(w),float(hh)});
+  auto host=c.CreateSpriteVisual();host.Size({float(w),float(hh)});host.Brush(c.CreateHostBackdropBrush());
+  source.Children().InsertAtTop(host);root.Children().InsertAtTop(source);
+  surface=c.CreateVisualSurface();surface.SourceVisual(source);surface.SourceSize({float(w),float(hh)});
+  // Shared compositor surface, no app-driven frame copies. Top/bottom bands use
+  // different offsets: a real surrounding-image bend is observable, not a rim.
+  auto band=[&](int top,int bottom,int dx,int dy){
+   auto v=c.CreateSpriteVisual(); v.Size({float(w),float(hh)});
+   auto clip=c.CreateInsetClip();clip.TopInset(float(top));clip.BottomInset(float(hh-bottom));
+   v.Clip(clip);
+   auto br=c.CreateSurfaceBrush(surface);br.Stretch(CompositionStretch::None);br.Offset({float(dx),float(dy)});
+   v.Brush(br);brushes.push_back(br);root.Children().InsertAtTop(v);
+  };
+  int n=hh<100?12:22;
+  band(0,n,bend,0);band(n,n*2,bend/2,0);band(hh-n*2,hh-n,-bend/2,0);band(hh-n,hh,-bend,0);
+  auto tint=c.CreateSpriteVisual();tint.Size({float(w),float(hh)});tint.Brush(c.CreateColorBrush({35,235,245,255}));root.Children().InsertAtTop(tint);
+  auto geometry=c.CreateRoundedRectangleGeometry();geometry.Size({float(w),float(hh)});geometry.CornerRadius({float(radius),float(radius)});
+  root.Clip(c.CreateGeometricClip(geometry));target.Root(root);
+ }
+ ~Panel(){if(target)target.Root(nullptr);}
+};
 int wmain(int argc,wchar_t** argv) {
-    if(argc!=2)return 2;
-    const std::filesystem::path output(argv[1]); if(std::filesystem::exists(output))return 3; std::ofstream out{output,std::ios::out};
-    if(!out)return 3;
-    out<<"source,shift,phase,left_ref,right_ref,edge_x\n";
-    try {
-        SetProcessDPIAware();
-        init_apartment(apartment_type::single_threaded);
-        DispatcherQueueOptions opt{sizeof(DispatcherQueueOptions),DQTYPE_THREAD_CURRENT,DQTAT_COM_STA};
-        Windows::System::DispatcherQueueController queue{nullptr};
-        check_hresult(CreateDispatcherQueueController(opt,reinterpret_cast<ABI::Windows::System::IDispatcherQueueController**>(put_abi(queue))));
-        const HINSTANCE inst=GetModuleHandleW(nullptr);reg(inst,BgClass,bgProc);reg(inst,GlassClass,glassProc);
-        RECT work{}; if(!SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0)||work.right-work.left<BGW||work.bottom-work.top<BGH)throw hresult_error(E_FAIL,L"Insufficient visible working area");
-        const int x=work.left+(work.right-work.left-BGW)/2, y=work.top+(work.bottom-work.top-BGH)/2;
-        OwnWindow bg{CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOACTIVATE,BgClass,L"Synthetic backdrop",WS_POPUP,x,y,BGW,BGH,nullptr,nullptr,inst,nullptr)};
-        OwnWindow glass{CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_NOREDIRECTIONBITMAP,GlassClass,L"Native live glass proof",WS_POPUP,x+OX,y+OY,OW,OH,nullptr,nullptr,inst,nullptr)};
-        if(!bg.h||!glass.h)throw_last_error();sampleBg=bg.h;sampleGlass=glass.h;
-        BOOL enabled=TRUE;
-        check_hresult(DwmSetWindowAttribute(glass.h,DWMWA_USE_HOSTBACKDROPBRUSH,&enabled,sizeof(enabled)));
-        Compositor compositor;
-        auto interop=compositor.as<abi::ICompositorDesktopInterop>();
-        DesktopWindowTarget target{nullptr};
-        check_hresult(interop->CreateDesktopWindowTarget(glass.h,true,reinterpret_cast<abi::IDesktopWindowTarget**>(put_abi(target))));
-        auto root=compositor.CreateContainerVisual();root.Size(float2{float(OW),float(OH)});
-        auto source=compositor.CreateContainerVisual();source.Size(float2{float(OW),float(OH)});
-        auto host=compositor.CreateSpriteVisual();host.Size(float2{float(OW),float(OH)});
-        host.Brush(compositor.CreateHostBackdropBrush());
-        auto l=compositor.CreateSpriteVisual();auto r=compositor.CreateSpriteVisual();
-        l.Size(float2{float(OW/2),float(OH)});r.Size(float2{float(OW/2),float(OH)});r.Offset(float3{float(OW/2),0,0});
-        auto display=compositor.CreateSpriteVisual();display.Size(float2{float(OW),float(OH)});
-        auto surface=compositor.CreateVisualSurface();surface.SourceVisual(source);surface.SourceSize(float2{float(OW),float(OH)});
-        auto outputBrush=compositor.CreateSurfaceBrush(surface);outputBrush.Stretch(CompositionStretch::Fill);
-        display.Brush(outputBrush);
-        root.Children().InsertAtTop(source);root.Children().InsertAtTop(display);
-        auto rounded=compositor.CreateRoundedRectangleGeometry();rounded.Size(float2{float(OW),float(OH)});rounded.CornerRadius(float2{20,20});
-        root.Clip(compositor.CreateGeometricClip(rounded));
-        target.Root(root);
-        ShowWindow(bg.h,SW_SHOWNOACTIVATE);UpdateWindow(bg.h);
-        SetWindowPos(glass.h,HWND_TOPMOST,x+OX,y+OY,OW,OH,SWP_NOACTIVATE|SWP_SHOWWINDOW);
-        pump(800);
-        for(bool useHost : {false,true}) {
-            source.Children().RemoveAll();
-            if(useHost)source.Children().InsertAtTop(host);
-            else {source.Children().InsertAtTop(l);source.Children().InsertAtTop(r);}
-            std::array<double,3> means{};
-            int mode=0;
-            for(int shift : {0,40,-40}) {
-                display.IsVisible(shift!=0);outputBrush.Offset(float2{float(shift),0});
-                pump(250);
-                for(int f=0;f<4;++f) {
-                    phase=f%2;InvalidateRect(bg.h,nullptr,FALSE);UpdateWindow(bg.h);
-                    Windows::UI::Color leftColor{255,static_cast<uint8_t>(phase?16:240),40,static_cast<uint8_t>(phase?240:16)};
-                    Windows::UI::Color rightColor{255,static_cast<uint8_t>(phase?240:16),40,static_cast<uint8_t>(phase?16:240)};
-                    if(!useHost){l.Brush(compositor.CreateColorBrush(leftColor));r.Brush(compositor.CreateColorBrush(rightColor));}
-                    pump(110);check_hresult(DwmFlush());
-                    auto left=sample(x+120,y+OY-12),right=sample(x+520,y+OY-12);
-                    auto expected=phase?RGB(16,40,240):RGB(240,40,16);
-                    auto opposite=phase?RGB(240,40,16):RGB(16,40,240);
-                    if(error(left,expected)>18||error(right,opposite)>18)throw hresult_error(E_FAIL,L"Synthetic reference obscured");
-                    int crossing=-1,previous=0;const int sign=phase?-1:1;
-                    for(int sx=200;sx<=440;sx+=2) {
-                        int contrastAt=sign*contrast(sample(x+sx,y+OY+OH/2));
-                        if(sx==200&&contrastAt<40)throw hresult_error(E_FAIL,L"Left edge has no live color");
-                        if(sx==440&&contrastAt>-40)throw hresult_error(E_FAIL,L"Right edge has no live color");
-                        if(sx>200&&previous>0&&contrastAt<=0&&crossing<0)crossing=sx;
-                        previous=contrastAt;
-                    }
-                    if(crossing<0)throw hresult_error(E_FAIL,L"No chromatic boundary");
-                    out<<(useHost?"host":"control")<<','<<shift<<','<<phase<<','<<contrast(left)<<','<<contrast(right)<<','<<crossing<<'\n';out.flush();
-                    means[mode]+=crossing/4.0;
-                }
-                mode++;
-            }
-            out<<"# "<<(useHost?"host":"control")<<" base="<<means[0]<<" positive="<<means[1]<<" negative="<<means[2]<<"\n";out.flush();
-            bool shifted=std::abs(means[1]-means[0])>=24 && std::abs(means[2]-means[0])>=24 && (means[1]-means[0])*(means[2]-means[0])<0;
-            if(!shifted){target.Root(nullptr);return useHost?4:5;}
-        }
-        target.Root(nullptr);
-        return 0;
-    } catch(hresult_error const& e) {
-        out<<"# HRESULT=0x"<<std::hex<<uint32_t(e.code())<<" "<<to_string(e.message())<<"\n";return 1;
-    }catch(std::exception const& e){out<<"# ERROR "<<e.what()<<"\n";return 1;}
+ if(argc!=2)return 2;
+ std::filesystem::path outPath(argv[1]);if(std::filesystem::exists(outPath))return 3;std::ofstream out(outPath);if(!out)return 3;
+ try{
+  SetProcessDPIAware();init_apartment(apartment_type::single_threaded);
+  DispatcherQueueOptions opt{sizeof(DispatcherQueueOptions),DQTYPE_THREAD_CURRENT,DQTAT_COM_STA};
+  Windows::System::DispatcherQueueController queue{nullptr};
+  check_hresult(CreateDispatcherQueueController(opt,reinterpret_cast<ABI::Windows::System::IDispatcherQueueController**>(put_abi(queue))));
+  auto inst=GetModuleHandleW(nullptr);reg(inst,BgClass,bgProc);reg(inst,GlassClass,glassProc);
+  RECT work{};if(!SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0)||work.right-work.left<BW||work.bottom-work.top<BH)throw hresult_error(E_FAIL,L"Insufficient working area");
+  int x=work.left+(work.right-work.left-BW)/2,y=work.top+(work.bottom-work.top-BH)/2;
+  OwnWindow bg{CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,BgClass,L"WinRust dock/menu optics - close to exit",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU,x,y,BW+16,BH+40,nullptr,nullptr,inst,nullptr)};
+  if(!bg.h)throw_last_error();POINT origin{};ClientToScreen(bg.h,&origin);
+  auto make=[&](int px,int py,int w,int h){return CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_NOREDIRECTIONBITMAP,GlassClass,L"WinRust native glass proof",WS_POPUP,origin.x+px,origin.y+py,w,h,nullptr,nullptr,inst,nullptr);};
+  OwnWindow dock{make(80,100,560,80)},menu{make(355,210,295,175)};if(!dock.h||!menu.h)throw_last_error();
+  Compositor c;Panel p(c,dock.h,560,80,38,18),q(c,menu.h,295,175,24,22);
+  ShowWindow(bg.h,SW_SHOWNORMAL);UpdateWindow(bg.h);
+  SetWindowPos(dock.h,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
+  SetWindowPos(menu.h,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
+  out<<"COMPOSITION_GRAPH_CREATED; VISUAL_RESULT_UNVERIFIED\n";out.flush();
+  ULONGLONG end=GetTickCount64()+120000;
+  while(!done && GetTickCount64()<end){
+   MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}
+   MsgWaitForMultipleObjects(0,nullptr,FALSE,500,QS_ALLINPUT);
+  }
+  out<<"EXIT_NORMAL\n";return 0;
+ }catch(hresult_error const& e){out<<"HRESULT=0x"<<std::hex<<uint32_t(e.code())<<" "<<to_string(e.message())<<"\n";return 1;}
+ catch(std::exception const& e){out<<"ERROR "<<e.what()<<"\n";return 1;}
 }
